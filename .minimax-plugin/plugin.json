@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "name": "knowledge-video-studio",
+  "displayName": "知識影片工作室",
+  "version": "1.0.0",
+  "description": "知識／說明影片的製作入口：先討論主題、內容與時長定出定位，再從四個程式碼風格（教室板面手繪、剪紙立體景箱、皮影戲、知識短片）挑一個；多個風格都適合時，用同一個分鏡各做一段短片樣板比較，選定後才交給該風格技能製作。",
+  "author": "Travis Chen",
+  "icon": "icon.png",
+  "darkIcon": "icon-dark.png",
+  "category": "Studio",
+  "exampleQueries": [
+    "我想做一支說明影片，幫我從主題討論到選定風格",
+    "這個主題適合什麼風格？先各做一段樣板給我比較",
+    "幫我想一個適合做成影片的知識主題，並估計大概多長",
+    "把這份筆記做成影片，先跟我討論方向"
+  ],
+  "apps": [],
+  "mcpServers": [],
+  "skills": [
+    "skills/video-director/SKILL.md",
+    "skills/classroom-sketch-video/SKILL.md",
+    "skills/paper-cut-explainer-video/SKILL.md",
+    "skills/shadow-puppet-video/SKILL.md",
+    "skills/vibe-knowledge-film/SKILL.md"
+  ]
+}
