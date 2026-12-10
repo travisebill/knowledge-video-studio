@@ -1,75 +1,72 @@
 'use strict';
-// 積木玩具風格引擎：等距假 3D 的通用積木、地面陰影、定格跳格、鏡頭平移與縮放。
+// 方塊世界風格引擎：等距 2.5D 的方塊模型（像 Minecraft 的等距渲染圖）。
 // 設計原則：同一個 t 一定產生同一張畫（不使用 Math.random / Date.now）。
 //
 // 媒材模型：
-//   桌面  木紋桌面，偏冷的白光；積木的顏色是畫面裡唯一飽和的東西。
-//   積木  長方體加圓凸點，三個可見面（頂、左、右）以明暗區分；剛體，不拉伸不變形。
-//   陰影  主光從左上來：地面投影（模糊）與磚塊底緣的接觸暗邊。
-//   定格  積木的動作以 12 fps 跳格，鏡頭維持 24 fps。
+//   方塊  單位立方體，貼 16×16 的像素材質或純色；頂、左、右三個可見面以明暗區分。
+//   模型  一組方塊；只畫露在外面的面。
+//   排序  整數格上的方塊依 (x, y, z) 的字典序畫就是正確的遮擋順序；角色與動物當成一個盒子插進去；
+//         盒子與方塊相交時，頂面比較高的那一個畫在後面。
+//   透明  水與玻璃是半透明方塊；solidWater 會先在透明方塊的範圍鋪一層天空色，雲不會從水裡透出來。
+//   蓋起  方塊依序出現（12 fps 跳格），剛出現的兩格從上方落下。
+//   光影  光從左前上方來：頂面最亮、左面次之、右面背光；被擋住的頂面與左面會變暗。
+//   實體  人物與動物用小方塊（scale 0.125）做成；移動平滑，走路時上下跳動，腳下有一塊陰影。
 //   鏡頭  正交投影，只能平移與縮放。
+//   畫質  預設以 2 倍解析度作畫再縮回 1080p（ss: 2），斜邊才不會有鋸齒。
 //
-// 座標：x 往右下、y 往左下、z 往上，單位是凸點間距。磚塊以最小角 (x, y, z) 與尺寸 (w, d, h) 表示。
+// 座標：x 往右下、y 往左下、z 往上，單位是方塊。模型的原點在最小角 (x, y, z)。
 const { createCanvas, Path2D } = require('@napi-rs/canvas');
 const fs = require('fs');
 const path = require('path');
 
-const PITCH = 72;        // 一個凸點間距在 1080p 的像素
-const ZK = 1;            // 高度 1 在螢幕上的長度（以凸點間距為 1）
-const BRICK_H = 1.1;     // 磚塊高度
-const PLATE_H = 0.4;     // 平板高度
-const STUD_R = 0.3;      // 凸點半徑
-const STUD_H = 0.2;      // 凸點高度
-const STEP = 12;         // 積木動作的跳格頻率（fps）
-const SQ2 = Math.SQRT2;
-const LIGHT = { x: 0.55, y: 0.12 };            // 每升高 1，地面陰影往 +x、+y 偏移的量
-const SHADE = { top: 1, left: 0.88, right: 0.72 };
+const U = 32;            // 一個方塊在 1080p 的像素（zoom 1）
+const STEP = 12;         // 方塊出現的跳格頻率
+const TEX = 16;          // 材質的邊長（像素）
+const SHADE = [0, 0.18, 0.36];   // 頂、左、右三個面的變暗量
+const SHADOW = [0.30, 0.20];     // 頂面、左面被擋住時額外的變暗量
+const LIGHT = [-0.3, 0.5, 1];    // 從表面指向光源的方向
+const FOOT = 0.2;        // 角色與動物腳下陰影的濃度
 const HANZI_RE = /\p{Script=Han}/u;
+const EPS = 1e-6;
+// 三個可見面：o 是材質左上角在方塊內的位置，u 是材質往右、v 是材質往下的方向，n 是法線
+const FACES = [
+  { name: 'top', o: [0, 0, 1], u: [1, 0, 0], v: [0, 1, 0], n: [0, 0, 1], shade: 0 },
+  { name: 'left', o: [0, 1, 1], u: [1, 0, 0], v: [0, 0, -1], n: [0, 1, 0], shade: 1 },
+  { name: 'right', o: [1, 1, 1], u: [0, -1, 0], v: [0, 0, -1], n: [1, 0, 0], shade: 2 }
+];
 
 // ---------------- 小工具 ----------------
 function clamp(x, a, b) { return Math.min(b, Math.max(a, x)); }
 function ease(u) { u = clamp(u, 0, 1); return u * u * (3 - 2 * u); }
-function easeOut(u) { u = clamp(u, 0, 1); return 1 - (1 - u) * (1 - u) * (1 - u); }
 function hash(n) {
   let x = (n | 0) ^ 0x9e3779b9;
   x = Math.imul(x, 0x85ebca6b); x ^= x >>> 13;
   x = Math.imul(x, 0xc2b2ae35); x ^= x >>> 16;
   return (x >>> 0) / 4294967296;
 }
-function h3(a, b, c) { return hash(Math.imul(a | 0, 73856093) ^ Math.imul(b | 0, 19349663) ^ Math.imul(c | 0, 83492791)); }
-// 週期性的值雜訊：period 個格點之後重複，畫無縫的木紋用
-function pnoise(x, period, seed) {
-  const i = Math.floor(x), f = x - i, u = f * f * (3 - 2 * f);
-  const a = h3(((i % period) + period) % period, seed, 7), b = h3((((i + 1) % period) + period) % period, seed, 7);
-  return a + (b - a) * u;
-}
-function rgb(hex) { const n = parseInt(hex.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
-// 把顏色變亮或變暗；cool 讓暗面偏冷一點（背光面不是單純變灰）
-function mix(hex, f, cool) {
-  const c = rgb(hex), k = cool || 0;
-  return 'rgb(' + Math.round(clamp(c[0] * f * (1 - 0.05 * k), 0, 255)) + ',' + Math.round(clamp(c[1] * f, 0, 255)) + ',' + Math.round(clamp(c[2] * f * (1 + 0.07 * k), 0, 255)) + ')';
-}
-function lum(hex) { const c = rgb(hex); return (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]) / 255; }
+function isInt(v) { return Math.abs(v - Math.round(v)) < 1e-9; }
 function rr(ctx, x, y, w, h, r) {
   r = Math.min(r, w / 2, h / 2);
   ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
   ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
 }
-function poly(ctx, pts) { ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]); for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]); ctx.closePath(); }
 
 // ---------------- 中文筆順資料 ----------------
-let HANZI = null;
+let HANZI = null, HANZI_TEST = null;
 function loadHanzi() {
+  if (HANZI_TEST) return HANZI_TEST;
   if (HANZI) return HANZI;
   let j = { chars: {} };
   try { j = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'data', 'hanzi.json'), 'utf8')); }
-  catch (e) { if (e.code !== 'ENOENT') throw e; }   // 還沒烘焙：只有中文字需要，數字與符號是內建的
+  catch (e) { if (e.code !== 'ENOENT') throw e; }
   HANZI = { box: j.box || 1024, base: j.baseline || 900, chars: j.chars };
   return HANZI;
 }
+// 測試用：改用另一組筆順資料（傳 null 換回 data/hanzi.json）
+function setHanzi(data) { HANZI_TEST = data ? { box: data.box || 1024, base: data.baseline || 900, chars: data.chars } : null; }
 
 // ---------------- 內建字形：數字、符號與拉丁字母 ----------------
-// 每個字形畫在 0..1 的方框裡（y 向下）、寬 0.62，用圓頭線條畫，看起來像玩具上的印刷字。
+// 每個字形畫在 0..1 的方框裡（y 向下）、寬 0.62，用圓頭線條畫。
 const GLYPHS = {
   '0': function (c) { c.ellipse(0.31, 0.5, 0.2, 0.38, 0, 0, Math.PI * 2); },
   '1': function (c) { c.moveTo(0.13, 0.27); c.lineTo(0.34, 0.1); c.lineTo(0.34, 0.9); },
@@ -88,6 +85,10 @@ const GLYPHS = {
   '×': function (c) { c.moveTo(0.1, 0.3); c.lineTo(0.52, 0.7); c.moveTo(0.52, 0.3); c.lineTo(0.1, 0.7); },
   '.': function (c) { c.moveTo(0.16, 0.86); c.lineTo(0.16, 0.87); },
   ':': function (c) { c.moveTo(0.16, 0.36); c.lineTo(0.16, 0.37); c.moveTo(0.16, 0.84); c.lineTo(0.16, 0.87); },
+  '、': function (c) { c.moveTo(0.14, 0.72); c.lineTo(0.3, 0.9); },
+  '，': function (c) { c.moveTo(0.18, 0.8); c.lineTo(0.14, 0.94); },
+  '。': function (c) { c.ellipse(0.2, 0.82, 0.09, 0.09, 0, 0, Math.PI * 2); },
+  '！': function (c) { c.moveTo(0.31, 0.1); c.lineTo(0.31, 0.62); c.moveTo(0.31, 0.86); c.lineTo(0.31, 0.87); },
   '?': function (c) { c.moveTo(0.1, 0.3); c.ellipse(0.31, 0.3, 0.21, 0.2, 0, Math.PI, Math.PI * 2.5); c.lineTo(0.31, 0.66); c.moveTo(0.31, 0.86); c.lineTo(0.31, 0.87); },
   A: function (c) { c.moveTo(0.06, 0.9); c.lineTo(0.31, 0.1); c.lineTo(0.56, 0.9); c.moveTo(0.15, 0.62); c.lineTo(0.47, 0.62); },
   B: function (c) { c.moveTo(0.08, 0.1); c.lineTo(0.08, 0.9); c.moveTo(0.08, 0.1); c.lineTo(0.30, 0.1); c.ellipse(0.30, 0.29, 0.19, 0.19, 0, -Math.PI / 2, Math.PI / 2); c.lineTo(0.08, 0.48); c.moveTo(0.08, 0.48); c.lineTo(0.32, 0.48); c.ellipse(0.32, 0.69, 0.21, 0.21, 0, -Math.PI / 2, Math.PI / 2); c.lineTo(0.08, 0.9); },
@@ -117,12 +118,12 @@ const GLYPHS = {
   Z: function (c) { c.moveTo(0.07, 0.1); c.lineTo(0.55, 0.1); c.lineTo(0.07, 0.9); c.lineTo(0.55, 0.9); }
 };
 const ADV_HAN = 1.08, ADV_ASC = 0.68, ADV_SPACE = 0.36;
+const FULLWIDTH = '、，。！';   // 全形的標點，佔一個中文字的寬
 function textWidth(str, size) {
   let w = 0;
-  for (const ch of str) w += (HANZI_RE.test(ch) ? ADV_HAN : ch === ' ' ? ADV_SPACE : ADV_ASC) * size;
+  for (const ch of str) w += (HANZI_RE.test(ch) || FULLWIDTH.indexOf(ch) >= 0 ? ADV_HAN : ch === ' ' ? ADV_SPACE : ADV_ASC) * size;
   return w - 0.08 * size;
 }
-// 從 (x, y) 畫一行字：中文用筆順資料的字形填色，數字與符號用內建線條
 function drawText(ctx, str, x, y, size, color) {
   const HZ = loadHanzi();
   for (const ch of str) {
@@ -139,101 +140,99 @@ function drawText(ctx, str, x, y, size, color) {
       ctx.beginPath(); GLYPHS[ch](ctx);
       ctx.strokeStyle = color; ctx.lineWidth = 0.105; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.stroke();
       ctx.restore();
-      x += ADV_ASC * size;
+      x += (FULLWIDTH.indexOf(ch) >= 0 ? ADV_HAN : ADV_ASC) * size;
     } else x += ADV_SPACE * size;
   }
 }
 
-// ---------------- 桌面 ----------------
-const TABLE_CACHE = {};
-function getTable(seed) {
-  if (TABLE_CACHE[seed]) return TABLE_CACHE[seed];
-  const S = 1024, c = createCanvas(S, S), ctx = c.getContext('2d');
-  ctx.fillStyle = '#c8a47a'; ctx.fillRect(0, 0, S, S);
-  for (let y = 0; y < S; y++) {   // 順著木紋方向的明暗帶（週期整除 S，才不會有接縫）
-    const v = pnoise(y / S * 48, 48, seed + 1) * 0.6 + pnoise(y / S * 192, 192, seed + 2) * 0.4;
-    ctx.fillStyle = 'rgba(92,58,28,' + (0.03 + 0.11 * v).toFixed(3) + ')';
-    ctx.fillRect(0, y, S, 1);
-  }
-  ctx.lineCap = 'round';
-  for (let i = 0; i < 44; i++) {   // 幾道深色木紋線
-    const y0 = h3(seed, i, 41) * S, amp = 4 + h3(seed, i, 42) * 10, ph = h3(seed, i, 43) * 6.283, k = 1 + Math.floor(h3(seed, i, 44) * 3);
-    ctx.strokeStyle = 'rgba(80,48,22,' + (0.05 + h3(seed, i, 45) * 0.12).toFixed(3) + ')';
-    ctx.lineWidth = 0.8 + h3(seed, i, 46) * 2.2;
-    for (let o = -1; o <= 1; o++) {
-      ctx.beginPath();
-      for (let x = 0; x <= S; x += 16) {
-        const y = y0 + o * S + amp * Math.sin(x / S * 6.283 * k + ph) + 0.5 * amp * Math.sin(x / S * 6.283 * k * 3 + ph * 2);
-        if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-      }
-      ctx.stroke();
-    }
-  }
-  for (let i = 0; i < 9000; i++) {   // 木纖維
-    ctx.fillStyle = 'rgba(70,44,20,' + (0.03 + h3(seed, i, 51) * 0.07).toFixed(3) + ')';
-    ctx.fillRect(h3(seed, i, 52) * S, h3(seed, i, 53) * S, 6 + h3(seed, i, 54) * 26, 1);
-  }
-  TABLE_CACHE[seed] = c;
-  return c;
-}
-
-// ---------------- 投影與排序 ----------------
+// ---------------- 投影 ----------------
 // 世界座標 → 螢幕座標。鏡頭 (cam.x, cam.y) 是畫面中心對到的 (x - y) 與 ((x + y) / 2 - z)
 function project(x, y, z, cam, W, H) {
-  const u = PITCH * cam.zoom;
-  return [W / 2 + ((x - y) - cam.x) * u, H / 2 + ((x + y) * 0.5 - z * ZK - cam.y) * u];
-}
-// 凸點位置：由後往前（x + y 小者先畫）
-function studPositions(s) {
-  const out = [];
-  for (let i = 0; i < s.w; i++) for (let j = 0; j < s.d; j++) out.push([i, j]);
-  out.sort(function (a, b) { return (a[0] + a[1]) - (b[0] + b[1]) || a[0] - b[0]; });
-  return out;
-}
-// 畫家演算法：a 在 b 後面（必須先畫）的條件是 a 整個落在 b 的 x、y 或 z 範圍之前。
-// 用拓撲排序決定順序，同時可畫的以 (x + y + z) 小者優先，結果是確定的。
-function sortBricks(list) {
-  const n = list.length, EPS = 1e-6, adj = [], indeg = [];
-  for (let i = 0; i < n; i++) { adj.push([]); indeg.push(0); }
-  // 畫面上的投影是六邊形，邊只有三個方向；用分離軸定理精確判斷兩塊在畫面上是否重疊：
-  // 三個軸就是 x - y、x - z、y - z。畫面上不重疊的兩塊誰先畫都一樣，不必加約束。
-  const box = list.map(function (s) { return [s.x - (s.y + s.d), s.x + s.w - s.y, s.x - (s.z + s.h), s.x + s.w - s.z, s.y - (s.z + s.h), s.y + s.d - s.z]; });
-  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
-    if (i === j) continue;
-    const a = list[i], b = list[j], A = box[i], B = box[j];
-    if (A[1] <= B[0] + EPS || B[1] <= A[0] + EPS || A[3] <= B[2] + EPS || B[3] <= A[2] + EPS || A[5] <= B[4] + EPS || B[5] <= A[4] + EPS) continue;
-    if (a.x + a.w <= b.x + EPS || a.y + a.d <= b.y + EPS || a.z + a.h <= b.z + EPS) { adj[i].push(j); indeg[j]++; }
-  }
-  const key = function (i) { const s = list[i]; return [s.x + s.y + s.z, s.x, s.y, s.id]; };
-  const cmp = function (i, j) { const p = key(i), q = key(j); for (let k = 0; k < 4; k++) if (p[k] !== q[k]) return p[k] - q[k]; return 0; };
-  const out = [], done = [];
-  let cyclic = false;
-  for (let i = 0; i < n; i++) done.push(false);
-  for (let k = 0; k < n; k++) {
-    let best = -1;
-    for (let i = 0; i < n; i++) if (!done[i] && indeg[i] === 0 && (best < 0 || cmp(i, best) < 0)) best = i;
-    if (best < 0) {   // 三塊互相遮擋成環：畫家演算法無解，保底取鍵值最小者繼續
-      cyclic = true;
-      for (let i = 0; i < n; i++) if (!done[i] && (best < 0 || cmp(i, best) < 0)) best = i;
-    }
-    done[best] = true; out.push(list[best]);
-    for (const j of adj[best]) indeg[j]--;
-  }
-  out.cyclic = cyclic;
-  return out;
-}
-function hull(pts) {   // 凸包（單調鏈）
-  pts = pts.slice().sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; });
-  const cross = function (o, a, b) { return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]); };
-  const lo = [], up = [];
-  for (const p of pts) { while (lo.length >= 2 && cross(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop(); lo.push(p); }
-  for (let i = pts.length - 1; i >= 0; i--) { const p = pts[i]; while (up.length >= 2 && cross(up[up.length - 2], up[up.length - 1], p) <= 0) up.pop(); up.push(p); }
-  lo.pop(); up.pop();
-  return lo.concat(up);
+  const u = U * cam.zoom;
+  return [W / 2 + ((x - y) - cam.x) * u, H / 2 + ((x + y) * 0.5 - z - cam.y) * u];
 }
 
-// ---------------- 場景建構器 ----------------
-function track3(v, t) {   // 位置關鍵幀 [[t, x, y, z], ...]，段內用平滑曲線
+// ---------------- 模型 ----------------
+// 把模型整理成畫的順序（x、y、z 由小到大），並算出每個方塊出現與消失的時間。
+function prepareModel(m, blocks) {
+  if (m.cells) return m;
+  const cells = [];
+  m.vox.forEach(function (type, k) {
+    const x = k % m.w, y = Math.floor(k / m.w) % m.d, z = Math.floor(k / (m.w * m.d));
+    cells.push([x, m.flip ? m.d - 1 - y : y, z, type]);
+  });
+  cells.sort(function (a, b) { return a[0] - b[0] || a[1] - b[1] || a[2] - b[2]; });
+  m.cells = cells;
+  m.grid = new Map();
+  cells.forEach(function (c, i) { m.grid.set(c[0] + c[1] * m.w + c[2] * m.w * m.d, i); });
+  const n = cells.length;
+  const rank = function (key) {
+    const order = cells.map(function (c, i) { return [i, key(c)]; });
+    order.sort(function (a, b) { return a[1] - b[1] || a[0] - b[0]; });
+    return order;
+  };
+  if (m.build) {   // 蓋起：layers 由下而上；wave 從後角往前掃；top 由上而下
+    const steps = Math.max(1, Math.round((m.build.to - m.build.from) * STEP));
+    m.appear = [];
+    if (m.build.order === 'wave') {   // 同一欄（同一個 x、y）的方塊同時出現，整欄一起落下
+      const cols = new Map();
+      cells.forEach(function (c) { cols.set(c[0] + c[1] * 4096, [c[0] + c[1], c[0] - c[1], c[0] + c[1] * 4096]); });
+      const list = Array.from(cols.values()).sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; });
+      const rankOf = new Map();
+      list.forEach(function (c, r) { rankOf.set(c[2], r); });
+      cells.forEach(function (c, i) { m.appear[i] = m.build.from + Math.floor(rankOf.get(c[0] + c[1] * 4096) / list.length * steps) / STEP; });
+    } else {
+      const order = rank(function (c) {
+        if (m.build.order === 'top') return -c[2] * 1000 + c[0] + c[1];
+        return c[2] * 1000 + c[0] + c[1];
+      });
+      order.forEach(function (o, r) { m.appear[o[0]] = m.build.from + Math.floor(r / n * steps) / STEP; });
+    }
+  }
+  if (m.remove) {   // 拆除：預設由上而下；order: 'layers' 由下而上
+    const order = rank(function (c) { return m.remove.order === 'layers' ? c[2] * 1000 + c[0] + c[1] : -c[2] * 1000 + c[0] + c[1]; });
+    const steps = Math.max(1, Math.round((m.remove.to - m.remove.from) * STEP));
+    m.vanish = [];
+    order.forEach(function (o, r) { m.vanish[o[0]] = m.remove.from + Math.floor(r / n * steps) / STEP; });
+  }
+  m.cellsO = []; m.cellsT = [];
+  cells.forEach(function (c, i) {
+    const def = blocks[c[3]];
+    if (!def) throw new Error('未知的方塊：' + c[3]);
+    (def.alpha !== undefined && def.alpha < 1 ? m.cellsT : m.cellsO).push([c[0], c[1], c[2], c[3], i]);
+  });
+  return m;
+}
+function cellVisible(m, i, ts) { return !(m.appear && ts < m.appear[i]) && !(m.vanish && ts >= m.vanish[i]); }
+// 剛出現、還在落下的方塊不算數：它下方的面要繼續畫，否則落下時的空隙會透出背景
+function cellSettled(m, i, ts) { return !(m.appear && ts - m.appear[i] < 2 / STEP - 1e-6); }
+// 這一刻要畫的面：每筆是 [x, y, z（含落下的位移）, 面, 方塊, 落定後的 z]。
+// 不透明的先畫、透明的後畫；同一個模型之內依 x、y、z 由小到大。
+function visibleFaces(scene, m, ts) {
+  const out = [];
+  for (let pass = 0; pass < 2; pass++) {
+    const cells = pass ? m.cellsT : m.cellsO;
+    for (let ci = 0; ci < cells.length; ci++) {
+      const c = cells[ci], i = c[4];
+      if (!cellVisible(m, i, ts)) continue;
+      let dz = 0;
+      if (m.appear) { const age = ts - m.appear[i]; if (age < 1 / STEP - 1e-6) dz = 0.4; else if (age < 2 / STEP - 1e-6) dz = 0.15; }
+      for (let fi = 0; fi < 3; fi++) {
+        const f = FACES[fi], nx = c[0] + f.n[0], ny = c[1] + f.n[1], nz = c[2] + f.n[2];
+        if (nx >= 0 && ny >= 0 && nz >= 0 && nx < m.w && ny < m.d && nz < m.h) {
+          const ni = m.grid.get(nx + ny * m.w + nz * m.w * m.d);
+          if (ni !== undefined && cellVisible(m, ni, ts) && cellSettled(m, ni, ts)) {
+            const nb = m.cells[ni][3], nd = scene.blocks[nb];
+            if (nb === c[3] || nd.alpha === undefined || nd.alpha >= 1) continue;   // 被擋住：鄰居不透明，或同種透明方塊
+          }
+        }
+        out.push([c[0], c[1], c[2] + dz, fi, c[3], c[2]]);
+      }
+    }
+  }
+  return out;
+}
+function track3(v, t) {
   if (t <= v[0][0]) return [v[0][1], v[0][2], v[0][3]];
   for (let i = 1; i < v.length; i++) {
     if (t <= v[i][0]) {
@@ -244,65 +243,275 @@ function track3(v, t) {   // 位置關鍵幀 [[t, x, y, z], ...]，段內用平�
   const l = v[v.length - 1];
   return [l[1], l[2], l[3]];
 }
-function createScene(opts) {
-  opts = opts || {};
-  const S = { W: opts.W || 1920, H: opts.H || 1080, seed: opts.seed || 20261210, bricks: [], captions: [], outlines: [], cams: [], cursor: 0, nextId: 1 };
-  S.at = function (t) { S.cursor = t; return S; };
-  S.wait = function (dt) { S.cursor += dt; return S; };
-
-  // 磚塊。enter: { type: 'arc', dur, from: [dx, dy, dz], arc } 從 from 沿弧線飛入並卡入；exit: { type: 'lift', dur, to } 抬起飛走。
-  // move: [[t, x, y, z], ...] 位置關鍵幀；guide: [x, y, z] 畫一條虛線連回原位；bonds: [x, y, z] 每個凸點畫一條虛線連到目前位置（鍵線）；
-  // bondsEnd: 鍵線只畫到這個時間（原子降回凸點之後）。text: 印在頂面的字；swapAt / color2: 在 swapAt 換色。
-  S.brick = function (o) {
-    o = o || {};
-    const b = Object.assign({
-      id: S.nextId++, x: 0, y: 0, z: 0, w: 2, d: 4, h: BRICK_H, color: '#c8281e', studs: true, text: null,
-      t0: S.cursor, t1: Infinity, enter: { type: 'none' }, exit: { type: 'none' }, move: null, guide: null, bonds: null, bondsEnd: null, swapAt: null, color2: null
-    }, o);
-    if (b.text) for (const ch of b.text) if (HANZI_RE.test(ch) && !loadHanzi().chars[ch]) throw new Error('字元未烘焙：' + ch + '（先跑 node tools/bake-hanzi.js ' + b.text + '）');
-    S.bricks.push(b);
-    return b;
-  };
-  // 字幕：畫面下方的深色圓角條，白字，左邊一塊小積木。不受鏡頭影響。
-  S.caption = function (str, o) {
-    o = o || {};
-    const q = Object.assign({ str: str, x: S.W / 2, y: S.H - 120, size: 52, icon: true, t0: S.cursor, t1: Infinity }, o);
-    for (const ch of str) if (HANZI_RE.test(ch) && !loadHanzi().chars[ch]) throw new Error('字元未烘焙：' + ch + '（先跑 node tools/bake-hanzi.js ' + str + '）');
-    S.captions.push(q);
-    return q;
-  };
-  // 桌面上的虛線框：標出「一整塊」的位置，讓缺掉的部分看得出來
-  S.outline = function (o) {
-    const q = Object.assign({ x: 0, y: 0, w: 2, d: 4, t0: S.cursor, t1: Infinity }, o || {});
-    S.outlines.push(q);
-    return q;
-  };
-  // 鏡頭關鍵幀 [[t, cx, cy, zoom], ...]；不給就固定在原點、緩慢推近
-  S.cam = function (keys) { S.cams = keys; return S; };
-  S.finish = function () {
-    // 磚塊不能互相穿透：穿透的兩塊在等距視角下可能互相遮擋成環，畫家演算法無解。
-    // 只檢查「停在定位上」的時間：飛入與抬起離開的途中不算；有 move（拆解）的磚塊也不檢查。
-    const rest0 = function (b) { return b.t0 + (b.enter.type === 'arc' ? b.enter.dur : 0); };
-    const rest1 = function (b) { return isFinite(b.t1) ? b.t1 - (b.exit.type === 'lift' ? b.exit.dur : 0) : Infinity; };
-    for (let i = 0; i < S.bricks.length; i++) for (let j = i + 1; j < S.bricks.length; j++) {
-      const a = S.bricks[i], b = S.bricks[j], EPS = 1e-6;
-      if (a.move || b.move) continue;
-      if (rest0(a) >= rest1(b) - EPS || rest0(b) >= rest1(a) - EPS) continue;
-      if (a.x < b.x + b.w - EPS && b.x < a.x + a.w - EPS && a.y < b.y + b.d - EPS && b.y < a.y + a.d - EPS && a.z < b.z + b.h - EPS && b.z < a.z + a.h - EPS) {
-        throw new Error('磚塊互相穿透：#' + a.id + ' (' + a.x + ',' + a.y + ',' + a.z + ') 與 #' + b.id + ' (' + b.x + ',' + b.y + ',' + b.z + ')');
+// 模型這一刻的位置。z 含走路的跳動，zb 是不含跳動的基準高度（腳下的陰影用）。
+function modelState(m, t) {
+  if (t < m.t0 || t >= m.t1) return null;
+  let x = m.x, y = m.y, z = m.z, zb = m.z;
+  const v = m.move;
+  if (v && v.length) {
+    if (t <= v[0][0]) { x = v[0][1]; y = v[0][2]; z = v[0][3]; zb = z; }
+    else if (t >= v[v.length - 1][0]) { const l = v[v.length - 1]; x = l[1]; y = l[2]; z = l[3]; zb = z; }
+    else for (let i = 1; i < v.length; i++) {
+      if (t <= v[i][0]) {
+        const a = v[i - 1], b = v[i], u = (t - a[0]) / Math.max(1e-6, b[0] - a[0]);
+        const e = m.linear ? u : ease(u);
+        x = a[1] + (b[1] - a[1]) * e; y = a[2] + (b[2] - a[2]) * e; zb = a[3] + (b[3] - a[3]) * e; z = zb;
+        if (m.bob) {   // 走路時上下跳：每 hop 距離跳一次
+          const dist = Math.hypot(b[1] - a[1], b[2] - a[2]);
+          if (dist > 1e-6) z += m.bob * Math.abs(Math.sin(Math.PI * Math.max(1, Math.round(dist / m.hop)) * u));
+        }
+        break;
       }
     }
-    let end = 0;
-    for (const b of S.bricks) if (isFinite(b.t1)) end = Math.max(end, b.t1);
-    for (const q of S.captions) end = Math.max(end, isFinite(q.t1) ? q.t1 : q.t0 + 1);
-    S.DUR = end;
-    return S;
+  }
+  return { m: m, x: x, y: y, z: z, zb: zb };
+}
+
+// ---------------- 畫的順序 ----------------
+// 整數格上的方塊：依 (x, y, z) 的字典序畫，後面的自然蓋住前面的。
+// 角色與動物（以及位置不在整數格上的模型）：當成一個盒子，插在「第一個會擋住它的方塊」之前。
+function cellKey(x, y, z) { return ((x + 512) * 1024 + (y + 512)) * 128 + (z + 64); }
+// 盒子 a 是否整個落在盒子 b 的後面（x、y、z 任一軸都排在 b 之前）
+function behind(ax0, ay0, az0, ax1, ay1, az1, bx0, by0, bz0, bx1, by1, bz1) {
+  return ax1 <= bx0 + EPS || ay1 <= by0 + EPS || az1 <= bz0 + EPS;
+}
+// 兩個盒子投影到畫面後是否重疊。投影六邊形的邊只有三個方向，分離軸就是 x - y、x - z、y - z。
+function hexOverlap(ax0, ay0, az0, ax1, ay1, az1, bx0, by0, bz0, bx1, by1, bz1) {
+  return ax0 - ay1 < bx1 - by0 - EPS && bx0 - by1 < ax1 - ay0 - EPS &&
+    ax0 - az1 < bx1 - bz0 - EPS && bx0 - bz1 < ax1 - az0 - EPS &&
+    ay0 - az1 < by1 - bz0 - EPS && by0 - bz1 < ay1 - az0 - EPS;
+}
+// 回傳依繪製順序排好的清單：{ cell: { key, s, f, x, y, z } } 或 { box: 狀態 }。
+// 盒子要畫在所有「擋住它的方塊」之前、所有「被它擋住的方塊」之後。字典序偶爾會讓這兩種方塊的順序相反
+// （被擋住的方塊字典序反而比較大），這時把中間那一段方塊重新排一次。
+function planDraw(scene, states, ts) {
+  const cells = [], boxes = [];
+  for (const s of states) {
+    const m = s.m;
+    if (m.scale === 1 && isInt(s.x) && isInt(s.y) && isInt(s.z)) {
+      const faces = visibleFaces(scene, m, ts), bx = Math.round(s.x), by = Math.round(s.y), bz = Math.round(s.z);
+      for (const f of faces) cells.push({ key: cellKey(bx + f[0], by + f[1], bz + f[5]), s: s, f: f, x: bx + f[0], y: by + f[1], z: bz + f[5] });
+    } else {
+      const k = m.scale;
+      boxes.push({ s: s, id: m.id, x: s.x, y: s.y, z: s.zb, x1: s.x + m.w * k, y1: s.y + m.d * k, z1: s.zb + m.h * k, pos: Infinity, ip: -1, iq: Infinity, ground: false, rank: 0 });
+    }
+  }
+  cells.sort(function (a, b) { return a.key - b.key; });
+  // 這格與盒子的關係：1 = 在盒子後面而且畫面上重疊，2 = 在盒子前面而且重疊，0 = 其他
+  const rel = function (c, b) {
+    if (!hexOverlap(c.x, c.y, c.z, c.x + 1, c.y + 1, c.z + 1, b.x, b.y, b.z, b.x1, b.y1, b.z1)) return 0;
+    if (c.x + 1 <= b.x + EPS || c.y + 1 <= b.y + EPS || c.z + 1 <= b.z + EPS) return 1;
+    if (b.x1 <= c.x + EPS || b.y1 <= c.y + EPS || b.z1 <= c.z + EPS) return 2;
+    // 兩個體積相交：沒有嚴格的前後。看重疊的地方誰的頂面、左面、右面比較靠鏡頭（先比頂面，再來左面、右面）
+    const dz = c.z + 1 - b.z1, dy = c.y + 1 - b.y1, dx = c.x + 1 - b.x1;
+    if (Math.abs(dz) > EPS) return dz > 0 ? 2 : 1;
+    if (Math.abs(dy) > EPS) return dy > 0 ? 2 : 1;
+    return dx > EPS ? 2 : 1;
   };
-  return S;
+  // 把字典序在 [minQ, maxP] 之間的方塊重排成：被盒子擋住的全部排在擋住盒子的之前
+  const reorder = function (b, maxP, minQ) {
+    const uniq = new Map(), slots = [];
+    for (let i = 0; i < cells.length; i++) {
+      const c = cells[i];
+      if (c.key < minQ || c.key > maxP) continue;
+      slots.push(i);
+      if (!uniq.has(c.key)) uniq.set(c.key, { c: c, items: [], cls: rel(c, b) });
+      uniq.get(c.key).items.push(c);
+    }
+    const iv = Array.from(uniq.values()).sort(function (p, q) { return p.c.key - q.c.key; }), n = iv.length;
+    if (n < 2 || n > 600) return false;
+    const adj = [], indeg = [], done = [];
+    for (let i = 0; i < n; i++) { adj.push([]); indeg.push(0); done.push(false); }
+    const edge = function (i, j) { adj[i].push(j); indeg[j]++; };
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+      const p = iv[i].c, q = iv[j].c;
+      if (hexOverlap(p.x, p.y, p.z, p.x + 1, p.y + 1, p.z + 1, q.x, q.y, q.z, q.x + 1, q.y + 1, q.z + 1) &&
+        (p.x + 1 <= q.x + EPS || p.y + 1 <= q.y + EPS || p.z + 1 <= q.z + EPS)) edge(i, j);   // p 在 q 後面
+      if (iv[i].cls === 1 && iv[j].cls === 2) edge(i, j); else if (iv[i].cls === 2 && iv[j].cls === 1) edge(j, i);
+    }
+    const out = [];
+    for (let k = 0; k < n; k++) {
+      let best = -1;
+      for (let i = 0; i < n; i++) if (!done[i] && indeg[i] === 0 && (best < 0 || iv[i].c.key < iv[best].c.key)) best = i;
+      if (best < 0) for (let i = 0; i < n; i++) if (!done[i] && (best < 0 || iv[i].c.key < iv[best].c.key)) best = i;   // 成環：取字典序最小的硬放
+      done[best] = true; out.push(iv[best]);
+      for (const j of adj[best]) indeg[j]--;
+    }
+    let k = 0;
+    for (const u of out) for (const it of u.items) cells[slots[k++]] = it;   // 同一格的各個面排在一起
+    return true;
+  };
+  for (let pass = 0; pass < 2; pass++) {
+    for (const b of boxes) {
+      let maxP = -Infinity, minQ = Infinity, ip = -1, iq = Infinity, ground = false;   // ip = 最後一個被盒子擋住的方塊，iq = 第一個擋住盒子的方塊（陣列位置）
+      for (let i = 0; i < cells.length; i++) {
+        const c = cells[i], r = rel(c, b);
+        if (r === 1) { if (c.key > maxP) maxP = c.key; if (i > ip) ip = i; }
+        else if (r === 2) { if (c.key < minQ) minQ = c.key; if (i < iq) iq = i; }
+        if (c.z + 1 <= b.z + EPS && c.z + 1 > b.z - 0.01 && c.x < b.x1 && c.x + 1 > b.x && c.y < b.y1 && c.y + 1 > b.y) ground = true;   // 腳下有沒有方塊
+      }
+      if (pass === 0) { if (maxP >= minQ) reorder(b, maxP, minQ); }
+      else { b.ip = ip; b.iq = iq; b.ground = ground; b.s.ground = ground; }
+    }
+  }
+  // 盒子之間：後面而且重疊的要先畫。從最前面的盒子開始往後排：每個盒子插在自己的第一個擋住它的方塊之前，
+  // 但不晚於任何一個排在它前面的盒子。三個盒子互相擋住時取編號最小的硬放。
+  const nb = boxes.length, succ = [], outdeg = [], limit = [], done = [];
+  for (let i = 0; i < nb; i++) { succ.push([]); outdeg.push(0); limit.push(Infinity); done.push(false); }
+  for (let i = 0; i < nb; i++) for (let j = i + 1; j < nb; j++) {
+    const A = boxes[i], B = boxes[j];
+    if (!hexOverlap(A.x, A.y, A.z, A.x1, A.y1, A.z1, B.x, B.y, B.z, B.x1, B.y1, B.z1)) continue;
+    if (behind(B.x, B.y, B.z, B.x1, B.y1, B.z1, A.x, A.y, A.z, A.x1, A.y1, A.z1)) { succ[j].push(i); outdeg[j]++; }
+    else if (behind(A.x, A.y, A.z, A.x1, A.y1, A.z1, B.x, B.y, B.z, B.x1, B.y1, B.z1)) { succ[i].push(j); outdeg[i]++; }
+  }
+  for (let k = nb - 1; k >= 0; k--) {
+    let best = -1;
+    for (let i = 0; i < nb; i++) if (!done[i] && outdeg[i] === 0 && (best < 0 || boxes[i].id < boxes[best].id)) best = i;
+    if (best < 0) for (let i = 0; i < nb; i++) if (!done[i] && (best < 0 || boxes[i].id < boxes[best].id)) best = i;
+    done[best] = true; boxes[best].rank = k;
+    const b = boxes[best];
+    b.pos = Math.max(Math.min(b.iq, limit[best]), b.ip + 1);
+    for (const j of succ[best]) { outdeg[j]--; if (b.pos < limit[j]) limit[j] = b.pos; }
+  }
+  boxes.sort(function (a, b) { return a.pos - b.pos || a.rank - b.rank; });
+  const order = [];
+  let bi = 0;
+  for (let ci = 0; ci < cells.length; ci++) {
+    while (bi < boxes.length && boxes[bi].pos <= ci) order.push({ box: boxes[bi++].s });
+    order.push({ cell: cells[ci] });
+  }
+  while (bi < boxes.length) order.push({ box: boxes[bi++].s });
+  return order;
+}
+
+// ---------------- 材質 ----------------
+function getFace(scene, type, fi, shadow) {
+  const f = FACES[fi], kind = fi === 0 ? 'top' : 'side';
+  const key = type + '|' + kind + '|' + f.shade + '|' + (shadow ? 1 : 0);
+  let c = scene.texCache[key];
+  if (c) return c;
+  const def = scene.blocks[type];
+  c = createCanvas(TEX, TEX);
+  const x = c.getContext('2d');
+  const fn = def.tex && (def.tex[kind] || def.tex.side);
+  if (fn) fn(x);
+  else {
+    const col = def.color;
+    x.fillStyle = Array.isArray(col) ? 'rgb(' + col[0] + ',' + col[1] + ',' + col[2] + ')' : col;
+    x.fillRect(0, 0, TEX, TEX);
+  }
+  const dark = SHADE[f.shade] + (shadow ? SHADOW[fi === 0 ? 0 : 1] : 0);
+  if (dark > 0) { x.globalCompositeOperation = 'source-atop'; x.fillStyle = 'rgba(8,16,44,' + dark + ')'; x.fillRect(0, 0, TEX, TEX); }
+  scene.texCache[key] = c;
+  const d = x.getImageData(0, 0, TEX, TEX).data;
+  let r = 0, g = 0, b = 0;
+  for (let i = 0; i < d.length; i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; }
+  scene.avgCache[key] = 'rgb(' + Math.round(r * 4 / d.length) + ',' + Math.round(g * 4 / d.length) + ',' + Math.round(b * 4 / d.length) + ')';
+  return c;
+}
+
+// ---------------- 畫 ----------------
+// 從面上的一點沿光線方向前進，被不透明方塊擋住就在陰影裡
+function inShadow(grid, top, fx, fy, fz) {
+  for (let t = 0.125; fz + t < top; t += 0.125) {
+    if (grid.has(cellKey(Math.floor(fx + LIGHT[0] * t), Math.floor(fy + LIGHT[1] * t), Math.floor(fz + t)))) return true;
+  }
+  return false;
+}
+function drawFace(ctx, scene, type, fi, shadow, O, Ou, Ov, ss) {
+  const tex = getFace(scene, type, fi, shadow), al = scene.blocks[type].alpha;
+  if (al === undefined || al >= 1) {   // 先鋪一層平均色並向外多畫 0.4 px：相鄰面之間的抗鋸齒邊緣才不會透出背景
+    const Qx = Ou[0] + Ov[0] - O[0], Qy = Ou[1] + Ov[1] - O[1], cx = (O[0] + Qx) / 2, cy = (O[1] + Qy) / 2, e = 0.4;
+    const out = function (px, py) { const dx = px - cx, dy = py - cy, l = Math.hypot(dx, dy) || 1; return [px + dx / l * e, py + dy / l * e]; };
+    const a = out(O[0], O[1]), b = out(Ou[0], Ou[1]), c = out(Qx, Qy), d = out(Ov[0], Ov[1]);
+    ctx.setTransform(ss, 0, 0, ss, 0, 0);
+    ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.lineTo(c[0], c[1]); ctx.lineTo(d[0], d[1]); ctx.closePath();
+    ctx.fillStyle = scene.avgCache[type + '|' + (fi === 0 ? 'top' : 'side') + '|' + FACES[fi].shade + '|' + (shadow ? 1 : 0)]; ctx.fill();
+  }
+  ctx.setTransform(ss * (Ou[0] - O[0]) / TEX, ss * (Ou[1] - O[1]) / TEX, ss * (Ov[0] - O[0]) / TEX, ss * (Ov[1] - O[1]) / TEX, ss * O[0], ss * O[1]);
+  ctx.drawImage(tex, 0, 0);
+}
+function drawCell(ctx, scene, c, cam, W, H, ss, grid, top) {
+  const s = c.s, f = c.f, F = FACES[f[3]];
+  const wx = s.x + f[0], wy = s.y + f[1], wz = s.z + f[2];
+  const O = project(wx + F.o[0], wy + F.o[1], wz + F.o[2], cam, W, H);
+  const Ou = project(wx + F.o[0] + F.u[0], wy + F.o[1] + F.u[1], wz + F.o[2] + F.u[2], cam, W, H);
+  const Ov = project(wx + F.o[0] + F.v[0], wy + F.o[1] + F.v[1], wz + F.o[2] + F.v[2], cam, W, H);
+  let shadow = 0;
+  if (f[3] < 2 && grid.size) {   // 右面本來就背光，只有頂面與左面要查
+    const cx = c.x, cy = c.y, cz = c.z;
+    const fx = cx + 0.5, fy = f[3] === 0 ? cy + 0.5 : cy + 1.01, fz = f[3] === 0 ? cz + 1.01 : cz + 0.5;
+    if (inShadow(grid, top, fx, fy, fz)) shadow = 1;
+  }
+  drawFace(ctx, scene, f[4], f[3], shadow, O, Ou, Ov, ss);
+}
+function drawBox(ctx, scene, s, ts, cam, W, H, ss) {
+  const m = s.m, k = m.scale;
+  const p0 = project(s.x, s.y + m.d * k, s.z + m.h * k, cam, W, H), p1 = project(s.x + m.w * k, s.y, s.z, cam, W, H), p2 = project(s.x + m.w * k, s.y + m.d * k, s.z + m.h * k, cam, W, H);
+  const u = U * cam.zoom * k;
+  if (p2[0] + u < 0 || p0[0] - u > W || p1[1] + u < 0 || p0[1] - u > H) return;   // 整個模型在畫面外
+  if (m.foot && s.ground) {   // 腳下的陰影（腳下有方塊才畫）
+    const a = project(s.x, s.y, s.zb, cam, W, H), b = project(s.x + m.w * k, s.y, s.zb, cam, W, H), c = project(s.x + m.w * k, s.y + m.d * k, s.zb, cam, W, H), d = project(s.x, s.y + m.d * k, s.zb, cam, W, H);
+    ctx.setTransform(ss, 0, 0, ss, 0, 0);
+    ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.lineTo(c[0], c[1]); ctx.lineTo(d[0], d[1]); ctx.closePath();
+    ctx.fillStyle = 'rgba(8,16,44,' + FOOT + ')'; ctx.fill();
+  }
+  const faces = visibleFaces(scene, m, ts);
+  for (let i = 0; i < faces.length; i++) {
+    const f = faces[i], F = FACES[f[3]];
+    const wx = s.x + f[0] * k, wy = s.y + f[1] * k, wz = s.z + f[2] * k;
+    const O = project(wx + F.o[0] * k, wy + F.o[1] * k, wz + F.o[2] * k, cam, W, H);
+    const Ou = project(wx + (F.o[0] + F.u[0]) * k, wy + (F.o[1] + F.u[1]) * k, wz + (F.o[2] + F.u[2]) * k, cam, W, H);
+    const Ov = project(wx + (F.o[0] + F.v[0]) * k, wy + (F.o[1] + F.v[1]) * k, wz + (F.o[2] + F.v[2]) * k, cam, W, H);
+    drawFace(ctx, scene, f[4], f[3], 0, O, Ou, Ov, ss);
+  }
+}
+function drawIcon(ctx, cx, cy, s) {   // 字幕左邊的小草方塊
+  const u = s / 2, pts = function (x, y, z) { return [cx + (x - y) * u, cy + ((x + y) * 0.5 - z) * u]; };
+  const T00 = pts(0, 0, 1), T10 = pts(1, 0, 1), T01 = pts(0, 1, 1), T11 = pts(1, 1, 1), B10 = pts(1, 0, 0), B01 = pts(0, 1, 0), B11 = pts(1, 1, 0);
+  ctx.beginPath(); ctx.moveTo(T01[0], T01[1]); ctx.lineTo(T11[0], T11[1]); ctx.lineTo(B11[0], B11[1]); ctx.lineTo(B01[0], B01[1]); ctx.closePath(); ctx.fillStyle = '#86603f'; ctx.fill();
+  ctx.beginPath(); ctx.moveTo(T10[0], T10[1]); ctx.lineTo(T11[0], T11[1]); ctx.lineTo(B11[0], B11[1]); ctx.lineTo(B10[0], B10[1]); ctx.closePath(); ctx.fillStyle = '#5e422c'; ctx.fill();
+  ctx.beginPath(); ctx.moveTo(T00[0], T00[1]); ctx.lineTo(T10[0], T10[1]); ctx.lineTo(T11[0], T11[1]); ctx.lineTo(T01[0], T01[1]); ctx.closePath(); ctx.fillStyle = '#68a83e'; ctx.fill();
+}
+function drawCaption(ctx, q, t, W, H) {
+  if (t < q.t0 || t >= q.t1) return;
+  const k = Math.round((Math.floor(t * STEP + 1e-6) / STEP - q.t0) * STEP);
+  const size = q.size * (k <= 0 ? 0.9 : 1);
+  const tw = textWidth(q.str, size), padX = size * 0.6, padY = size * 0.34, iconW = q.icon ? size * 1.3 : 0;
+  const w = tw + padX * 2 + iconW, h = size + padY * 2, x0 = q.x - w / 2, y0 = q.y - h / 2;
+  ctx.save();
+  rr(ctx, x0, y0, w, h, h * 0.42); ctx.fillStyle = 'rgba(18,20,26,0.62)'; ctx.fill();
+  if (q.icon) drawIcon(ctx, x0 + padX + size * 0.4, q.y + size * 0.22, size * 0.6);
+  drawText(ctx, q.str, x0 + padX + iconW, y0 + padY, size, '#ffffff');
+  ctx.restore();
+}
+const CLOUD_SHAPES = [
+  ['.XX.XX.', 'XXXXXXX', '.XXXXX.'],
+  ['..XXX..', '.XXXXX.', 'XXXXXXX'],
+  ['XXX..XX', 'XXXXXXX', '.XXXXX.'],
+  ['.XXXX.', 'XXXXXXX']
+];
+function drawClouds(ctx, scene, t, W) {   // 遠方的方塊雲，緩慢飄過
+  for (const c of scene.clouds) {
+    const span = W + 300, x = Math.round((c.x + t * c.v) % span);
+    ctx.fillStyle = 'rgba(255,255,255,0.88)';
+    for (const r of c.rects) ctx.fillRect(x + r[0], c.y + r[1], r[2], r[3]);
+    ctx.fillStyle = 'rgba(198,216,240,0.88)';
+    for (const r of c.rects) if (r[4]) ctx.fillRect(x + r[0], c.y + r[1] + r[3] - 5, r[2], 5);
+  }
+}
+function makeClouds(seed) {
+  const out = [], base = [70, 520, 1010, 1440], ys = [64, 150, 96, 210];
+  for (let i = 0; i < 4; i++) {
+    const shape = CLOUD_SHAPES[i % CLOUD_SHAPES.length], rects = [];
+    shape.forEach(function (row, r) { for (let x = 0; x < row.length; x++) if (row[x] === 'X') rects.push([x * 30, r * 16, 30, 16, r === shape.length - 1]); });
+    out.push({ x: base[i] + Math.floor(hash(seed + i) * 60), y: ys[i], v: 4 + hash(seed + i * 3) * 3, rects: rects });
+  }
+  return out;
 }
 function cameraAt(scene, t) {
   const k = scene.cams;
-  if (!k || !k.length) return { x: 0, y: 0, zoom: 1 + 0.04 * Math.min(1, t / (scene.DUR || 1)) };
+  if (!k || !k.length) return scene.fitCam || (scene.fitCam = fitCamera(scene));
   if (t <= k[0][0]) return { x: k[0][1], y: k[0][2], zoom: k[0][3] };
   for (let i = 1; i < k.length; i++) {
     if (t <= k[i][0]) {
@@ -313,208 +522,141 @@ function cameraAt(scene, t) {
   const l = k[k.length - 1];
   return { x: l[1], y: l[2], zoom: l[3] };
 }
-
-// ---------------- 磚塊在某一刻的狀態 ----------------
-// 積木的動作以 STEP 跳格：同一格內的位置相同，鏡頭不跳格。
-function brickState(b, t) {
-  if (t < b.t0 || t >= b.t1) return null;
-  const ts = Math.floor(t * STEP + 1e-6) / STEP;
-  let x = b.x, y = b.y, z = b.z;
-  if (b.move) { const v = track3(b.move, ts); x = v[0]; y = v[1]; z = v[2]; }
-  const en = b.enter;
-  let flying = false;   // 飛入與飛走的途中不算停在定位上，鍵線不畫
-  if (en.type === 'arc') {
-    const u = clamp((ts - b.t0) / en.dur, 0, 1);
-    if (u < 1) {
-      const e = easeOut(u), f = en.from || [0, 0, 12];
-      x += f[0] * (1 - e); y += f[1] * (1 - e); z += f[2] * (1 - e) + Math.sin(Math.PI * u) * (en.arc || 0);
-      flying = true;
-    } else {
-      const k = Math.round((ts - (b.t0 + en.dur)) * STEP);   // 卡入後的兩格回彈
-      if (k === 0) z += 0.09; else if (k === 1) z += 0.03;
+// 沒有指定鏡頭時：把所有方塊（含移動路線）投影後的實際範圍框進畫面；
+// 縮放取 0.25 的倍數，讓材質像素落在整數上；下方留 12% 給字幕。
+function fitCamera(scene) {
+  let a = Infinity, b = -Infinity, c = Infinity, d = -Infinity;
+  const acc = function (x0, y0, z0, x1, y1, z1) {
+    for (let i = 0; i < 8; i++) {
+      const x = i & 1 ? x1 : x0, y = i & 2 ? y1 : y0, z = i & 4 ? z1 : z0, sx = x - y, sy = (x + y) * 0.5 - z;
+      if (sx < a) a = sx; if (sx > b) b = sx; if (sy < c) c = sy; if (sy > d) d = sy;
+    }
+  };
+  for (const m of scene.models) {
+    prepareModel(m, scene.blocks);
+    const k = m.scale, pts = [[0, m.x, m.y, m.z]].concat(m.move || []);
+    for (const p of pts) for (const cell of m.cells) acc(p[1] + cell[0] * k, p[2] + cell[1] * k, p[3] + cell[2] * k, p[1] + (cell[0] + 1) * k, p[2] + (cell[1] + 1) * k, p[3] + (cell[2] + 1) * k);
+  }
+  if (!isFinite(a)) return { x: 0, y: 0, zoom: 1 };
+  const zoom = Math.max(0.25, Math.floor(Math.min(scene.W * 0.9 / ((b - a) * U), scene.H * 0.84 / ((d - c) * U)) * 4) / 4);
+  const cx = (a + b) / 2, cy = (c + d) / 2 + scene.H * 0.04 / (U * zoom);
+  return { x: Math.round(cx * 16) / 16, y: Math.round(cy * 16) / 16, zoom: zoom };
+}
+let LAYER = null, OUT = null;
+function renderFrame(scene, t) {
+  const W = scene.W, H = scene.H, ss = scene.ss;
+  if (!LAYER || LAYER.width !== W * ss || LAYER.height !== H * ss) LAYER = createCanvas(W * ss, H * ss);
+  if (!OUT || OUT.width !== W || OUT.height !== H) OUT = createCanvas(W, H);
+  const ctx = LAYER.getContext('2d');
+  ctx.setTransform(ss, 0, 0, ss, 0, 0);
+  ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+  const sky = ctx.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, scene.sky[0]); sky.addColorStop(1, scene.sky[1]);
+  ctx.fillStyle = sky; ctx.fillRect(0, 0, W, H);
+  const cam = cameraAt(scene, t), ts = Math.floor(t * STEP + 1e-6) / STEP;
+  drawClouds(ctx, scene, t, W);
+  const states = [];
+  for (const m of scene.models) { prepareModel(m, scene.blocks); const s = modelState(m, t); if (s) states.push(s); }
+  const order = planDraw(scene, states, ts);
+  if (scene.solidWater) {   // 透明方塊的範圍先鋪一層天空色：雲不會從水裡透出來
+    ctx.fillStyle = sky; ctx.strokeStyle = sky; ctx.lineWidth = 1.5;
+    for (const it of order) {
+      if (!it.cell) continue;
+      const def = scene.blocks[it.cell.f[4]];
+      if (def.alpha === undefined || def.alpha >= 1) continue;
+      const c = it.cell, f = c.f, F = FACES[f[3]], wx = c.s.x + f[0], wy = c.s.y + f[1], wz = c.s.z + f[2];
+      const O = project(wx + F.o[0], wy + F.o[1], wz + F.o[2], cam, W, H);
+      const Ou = project(wx + F.o[0] + F.u[0], wy + F.o[1] + F.u[1], wz + F.o[2] + F.u[2], cam, W, H);
+      const Ov = project(wx + F.o[0] + F.v[0], wy + F.o[1] + F.v[1], wz + F.o[2] + F.v[2], cam, W, H);
+      ctx.beginPath(); ctx.moveTo(O[0], O[1]); ctx.lineTo(Ou[0], Ou[1]); ctx.lineTo(Ou[0] + Ov[0] - O[0], Ou[1] + Ov[1] - O[1]); ctx.lineTo(Ov[0], Ov[1]); ctx.closePath();
+      ctx.fill(); ctx.stroke();
     }
   }
-  const ex = b.exit;
-  if (ex.type === 'lift') {
-    const u = clamp((ts - (b.t1 - ex.dur)) / ex.dur, 0, 1);
-    if (u > 0) { const e = u * u, f = ex.to || [0, 0, 12]; x += f[0] * e; y += f[1] * e; z += f[2] * e; flying = true; }
+  const grid = new Set();
+  let top = -Infinity;
+  for (const it of order) {   // 會擋光的方塊
+    if (!it.cell) continue;
+    const def = scene.blocks[it.cell.f[4]];
+    if (def.alpha === undefined || def.alpha >= 1) grid.add(it.cell.key);
+    top = Math.max(top, it.cell.z + it.cell.s.m.h);
   }
-  return { id: b.id, x: x, y: y, z: z, w: b.w, d: b.d, h: b.h, studs: b.studs, text: b.text, guide: b.guide, bonds: (b.bonds && !flying && (b.bondsEnd === null || ts < b.bondsEnd)) ? b.bonds : null,
-    color: (b.swapAt !== null && ts >= b.swapAt) ? b.color2 : b.color };
+  ctx.imageSmoothingEnabled = false;
+  for (const it of order) {
+    if (it.cell) drawCell(ctx, scene, it.cell, cam, W, H, ss, grid, top);
+    else drawBox(ctx, scene, it.box, ts, cam, W, H, ss);
+  }
+  ctx.setTransform(ss, 0, 0, ss, 0, 0);
+  for (const q of scene.captions) drawCaption(ctx, q, t, W, H);
+  const v = ctx.createRadialGradient(W / 2, H / 2, H * 0.6, W / 2, H / 2, H * 1.15);
+  v.addColorStop(0, 'rgba(10,20,40,0)'); v.addColorStop(1, 'rgba(10,20,40,0.22)');
+  ctx.fillStyle = v; ctx.fillRect(0, 0, W, H);
+  if (ss === 1) return LAYER;
+  const octx = OUT.getContext('2d');
+  octx.imageSmoothingEnabled = true; octx.imageSmoothingQuality = 'low';   // 2 倍縮小時，雙線性取樣點正好落在 2×2 的中心，等於平均
+  octx.drawImage(LAYER, 0, 0, W, H);
+  return OUT;
 }
 
-// ---------------- 畫一塊磚 ----------------
-function drawBrick(ctx, s, cam, W, H) {
-  const u = PITCH * cam.zoom, k = cam.zoom;
-  const x0 = s.x, y0 = s.y, z0 = s.z, x1 = s.x + s.w, y1 = s.y + s.d, z1 = s.z + s.h;
-  const T00 = project(x0, y0, z1, cam, W, H), T10 = project(x1, y0, z1, cam, W, H), T01 = project(x0, y1, z1, cam, W, H), T11 = project(x1, y1, z1, cam, W, H);
-  const B10 = project(x1, y0, z0, cam, W, H), B01 = project(x0, y1, z0, cam, W, H), B11 = project(x1, y1, z0, cam, W, H);
-  // 左面（朝 +y）：中間亮度，上亮下暗
-  let g = ctx.createLinearGradient(0, T01[1], 0, B11[1]);
-  g.addColorStop(0, mix(s.color, SHADE.left * 1.03, 0.3)); g.addColorStop(1, mix(s.color, SHADE.left * 0.9, 0.5));
-  poly(ctx, [T01, T11, B11, B01]); ctx.fillStyle = g; ctx.fill();
-  // 右面（朝 +x）：最暗
-  g = ctx.createLinearGradient(0, T10[1], 0, B11[1]);
-  g.addColorStop(0, mix(s.color, SHADE.right * 1.03, 0.4)); g.addColorStop(1, mix(s.color, SHADE.right * 0.86, 0.6));
-  poly(ctx, [T10, T11, B11, B10]); ctx.fillStyle = g; ctx.fill();
-  // 頂面
-  poly(ctx, [T00, T10, T11, T01]); ctx.fillStyle = mix(s.color, SHADE.top, 0); ctx.fill();
-  // 頂面的柔光箱反光：一條斜向的亮帶
-  ctx.save(); poly(ctx, [T00, T10, T11, T01]); ctx.clip();
-  poly(ctx, [project(x0 + s.w * 0.18, y0, z1, cam, W, H), project(x0 + s.w * 0.46, y0, z1, cam, W, H), project(x0 + s.w * 0.46, y1, z1, cam, W, H), project(x0 + s.w * 0.18, y1, z1, cam, W, H)]);
-  ctx.fillStyle = 'rgba(255,255,255,0.10)'; ctx.fill();
-  ctx.restore();
-  // 左面的柔光箱反光
-  ctx.save(); poly(ctx, [T01, T11, B11, B01]); ctx.clip();
-  poly(ctx, [project(x0 + s.w * 0.2, y1, z1, cam, W, H), project(x0 + s.w * 0.48, y1, z1, cam, W, H), project(x0 + s.w * 0.48, y1, z0, cam, W, H), project(x0 + s.w * 0.2, y1, z0, cam, W, H)]);
-  ctx.fillStyle = 'rgba(255,255,255,0.09)'; ctx.fill();
-  ctx.restore();
-  ctx.lineJoin = 'round'; ctx.lineCap = 'round';
-  // 倒角：頂面前緣的亮線
-  ctx.strokeStyle = mix(s.color, 1.25, 0); ctx.globalAlpha = 0.55; ctx.lineWidth = 2.2 * k;
-  ctx.beginPath(); ctx.moveTo(T01[0], T01[1]); ctx.lineTo(T11[0], T11[1]); ctx.lineTo(T10[0], T10[1]); ctx.stroke();
-  // 中央垂直邊的暗線
-  ctx.strokeStyle = mix(s.color, 0.5, 0.5); ctx.globalAlpha = 0.6; ctx.lineWidth = 1.4 * k;
-  ctx.beginPath(); ctx.moveTo(T11[0], T11[1]); ctx.lineTo(B11[0], B11[1]); ctx.stroke();
-  // 底緣的接觸暗邊（沒有它，磚塊會像貼上去的）
-  ctx.strokeStyle = 'rgba(30,18,8,0.42)'; ctx.globalAlpha = 1; ctx.lineWidth = 2.6 * k;
-  ctx.beginPath(); ctx.moveTo(B01[0], B01[1]); ctx.lineTo(B11[0], B11[1]); ctx.lineTo(B10[0], B10[1]); ctx.stroke();
-  if (s.text) drawFaceText(ctx, s, cam, W, H);
-  if (!s.studs) return;
-  // 凸點
-  const rx = STUD_R * u * SQ2, ry = rx / 2, sh = STUD_H * u * ZK;
-  for (const q of studPositions(s)) {
-    const c = project(x0 + q[0] + 0.5, y0 + q[1] + 0.5, z1, cam, W, H);
-    const sg = ctx.createLinearGradient(c[0] - rx, 0, c[0] + rx, 0);
-    sg.addColorStop(0, mix(s.color, SHADE.left, 0.2)); sg.addColorStop(1, mix(s.color, SHADE.right, 0.5));
-    ctx.beginPath();
-    ctx.moveTo(c[0] - rx, c[1]); ctx.lineTo(c[0] - rx, c[1] + sh);
-    ctx.ellipse(c[0], c[1] + sh, rx, ry, 0, Math.PI, 0, true);
-    ctx.lineTo(c[0] + rx, c[1]);
-    ctx.ellipse(c[0], c[1], rx, ry, 0, 0, Math.PI, false);
-    ctx.closePath(); ctx.fillStyle = sg; ctx.fill();
-    ctx.beginPath(); ctx.ellipse(c[0], c[1], rx, ry, 0, 0, Math.PI * 2); ctx.fillStyle = mix(s.color, 1.04, 0); ctx.fill();
-    ctx.beginPath(); ctx.ellipse(c[0], c[1], rx * 0.7, ry * 0.7, 0, Math.PI * 1.05, Math.PI * 1.55);
-    ctx.strokeStyle = 'rgba(255,255,255,0.38)'; ctx.lineWidth = 1.6 * k; ctx.stroke();
-    ctx.beginPath(); ctx.ellipse(c[0], c[1] + sh, rx, ry, 0, Math.PI * 0.08, Math.PI * 0.92);
-    ctx.strokeStyle = 'rgba(30,18,8,0.3)'; ctx.lineWidth = 1.5 * k; ctx.stroke();
-  }
-}
-// 印在頂面的字：文字座標 (gx, gy) 沿 -y 方向讀（往右上），字的下方沿 +x（往右下）
-function drawFaceText(ctx, s, cam, W, H) {
-  let L = 0;
-  for (const ch of s.text) L += HANZI_RE.test(ch) ? ADV_HAN : ADV_ASC;
-  L -= 0.08;
-  const em = Math.min((s.d - 0.5) / L, (s.w - 0.45) / 1.1);
-  if (em < 0.06) return;
-  const offX = (s.d - L * em) / 2, offY = (s.w - em) / 2, k = em * PITCH * cam.zoom;
-  const base = project(s.x + offY, s.y + s.d - offX, s.z + s.h, cam, W, H);
-  ctx.save();
-  ctx.transform(k, -0.5 * k, k, 0.5 * k, base[0], base[1]);
-  drawText(ctx, s.text, 0, 0, 1, lum(s.color) > 0.55 ? '#2a2118' : '#f6f4ee');
-  ctx.restore();
-}
-function drawGuide(ctx, s, cam, W, H) {
-  if (s.bonds) {   // 鍵線：每個凸點一條，從卡上去的位置連到目前位置
-    const g = s.bonds;
-    if (s.z - g[2] < STUD_H + 0.05) return;
-    // 白色的鍵線加一道深色襯底：在紅、黑、藍、白的磚面上都看得到
-    ctx.save(); ctx.setLineDash([6 * cam.zoom, 5 * cam.zoom]); ctx.lineCap = 'round';
-    for (let pass = 0; pass < 2; pass++) {
-      ctx.strokeStyle = pass ? '#fffaf0' : 'rgba(30,18,8,0.5)'; ctx.lineWidth = (pass ? 2.2 : 4.6) * cam.zoom;
-      for (let i = 0; i < s.w; i++) for (let j = 0; j < s.d; j++) {
-        const a = project(g[0] + i + 0.5, g[1] + j + 0.5, g[2] + STUD_H, cam, W, H), b = project(s.x + i + 0.5, s.y + j + 0.5, s.z, cam, W, H);
-        ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+// ---------------- 場景建構器 ----------------
+function createScene(opts) {
+  opts = opts || {};
+  const W = opts.W || 1920, H = opts.H || 1080, seed = opts.seed || 20261210;
+  const S = { W: W, H: H, seed: seed, ss: opts.ss === undefined ? 2 : opts.ss, blocks: opts.blocks || {}, sky: opts.sky || ['#9fd0fb', '#e9f6ff'], solidWater: !!opts.solidWater,
+    clouds: opts.clouds === false ? [] : makeClouds(seed), models: [], captions: [], cams: [], cursor: 0, nextId: 1, texCache: {}, avgCache: {}, fitCam: null };
+  S.at = function (t) { S.cursor = t; return S; };
+  S.wait = function (dt) { S.cursor += dt; return S; };
+  // 模型。build: { from, to, order } 依序蓋起；remove: { from, to, order } 拆掉（預設由上而下，order: 'layers' 由下而上）；
+  // move: [[t, x, y, z], ...] 位置關鍵幀；bob / hop: 走路時的跳動高度與每一步的距離；flip: 左右鏡像；
+  // foot: 腳下畫一塊陰影（預設：小於一格的模型才有）。
+  S.model = function (o) {
+    o = o || {};
+    const m = Object.assign({ id: S.nextId++, x: 0, y: 0, z: 0, scale: 1, t0: S.cursor, t1: Infinity, build: null, remove: null, move: null,
+      bob: 0, hop: 0.5, linear: false, flip: false }, o);
+    if (!m.vox || !m.w || !m.d || !m.h) throw new Error('模型需要 vox 與尺寸 w、d、h');
+    if (m.foot === undefined) m.foot = m.scale < 1;
+    S.models.push(m);
+    return m;
+  };
+  S.caption = function (str, o) {
+    o = o || {};
+    const q = Object.assign({ str: str, x: S.W / 2, y: S.H - 100, size: 52, icon: true, t0: S.cursor, t1: Infinity }, o);
+    for (const ch of str) if (HANZI_RE.test(ch) && !loadHanzi().chars[ch]) throw new Error('字元未烘焙：' + ch + '（先跑 node tools/bake-hanzi.js ' + str + '）');
+    S.captions.push(q);
+    return q;
+  };
+  S.cam = function (keys) { S.cams = keys; return S; };
+  S.finish = function () {
+    // 整數格上的模型不能在同一時間佔同一格；同一格可以由不同模型先後佔用（置換：舊的 remove、新的 build，時間不重疊）
+    const taken = new Map();
+    for (const m of S.models) {
+      if (m.scale !== 1 || m.move || !isInt(m.x) || !isInt(m.y) || !isInt(m.z)) continue;
+      prepareModel(m, S.blocks);
+      for (let i = 0; i < m.cells.length; i++) {
+        const c = m.cells[i], k = cellKey(m.x + c[0], m.y + c[1], m.z + c[2]);
+        const from = m.appear ? m.appear[i] : -Infinity, to = m.vanish ? m.vanish[i] : Infinity;
+        const list = taken.get(k);
+        if (list) for (const o of list) if (from < o[1] && o[0] < to) throw new Error('模型互相穿透：#' + o[2] + ' 與 #' + m.id + ' 在同一時間佔了 (' + (m.x + c[0]) + ', ' + (m.y + c[1]) + ', ' + (m.z + c[2]) + ')');
+        if (list) list.push([from, to, m.id]); else taken.set(k, [[from, to, m.id]]);
       }
     }
-    ctx.restore();
-    return;
-  }
-  if (!s.guide) return;
-  const a = project(s.guide[0] + s.w / 2, s.guide[1] + s.d / 2, s.guide[2] + s.h / 2, cam, W, H);
-  const b = project(s.x + s.w / 2, s.y + s.d / 2, s.z + s.h / 2, cam, W, H);
-  if (Math.hypot(a[0] - b[0], a[1] - b[1]) < 4) return;
-  ctx.save(); ctx.setLineDash([7 * cam.zoom, 6 * cam.zoom]); ctx.strokeStyle = 'rgba(40,28,16,0.62)'; ctx.lineWidth = 2 * cam.zoom;
-  ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke(); ctx.restore();
-}
-function drawIcon(ctx, cx, cy, s) {   // 字幕左邊的小積木
-  const u = s / 2, pts = function (x, y, z) { return [cx + (x - y) * u, cy + ((x + y) * 0.5 - z) * u * 1.1]; };
-  const T00 = pts(0, 0, 1), T10 = pts(2, 0, 1), T01 = pts(0, 1, 1), T11 = pts(2, 1, 1), B10 = pts(2, 0, 0), B01 = pts(0, 1, 0), B11 = pts(2, 1, 0);
-  poly(ctx, [T01, T11, B11, B01]); ctx.fillStyle = mix('#f0c929', SHADE.left, 0.3); ctx.fill();
-  poly(ctx, [T10, T11, B11, B10]); ctx.fillStyle = mix('#f0c929', SHADE.right, 0.4); ctx.fill();
-  poly(ctx, [T00, T10, T11, T01]); ctx.fillStyle = '#f0c929'; ctx.fill();
-  for (const q of [[0.5, 0.5], [1.5, 0.5]]) {
-    const c = pts(q[0], q[1], 1.08);
-    ctx.beginPath(); ctx.ellipse(c[0], c[1], u * 0.4, u * 0.2, 0, 0, Math.PI * 2); ctx.fillStyle = mix('#f0c929', 1.04, 0); ctx.fill();
-  }
-}
-function drawCaption(ctx, q, t, W, H) {
-  if (t < q.t0 || t >= q.t1) return;
-  const k = Math.round((Math.floor(t * STEP + 1e-6) / STEP - q.t0) * STEP);   // 彈出：前一格略小
-  const size = q.size * (k <= 0 ? 0.9 : 1);
-  const tw = textWidth(q.str, size), padX = size * 0.6, padY = size * 0.34, iconW = q.icon ? size * 1.45 : 0;
-  const w = tw + padX * 2 + iconW, h = size + padY * 2, x0 = q.x - w / 2, y0 = q.y - h / 2;
-  ctx.save();
-  rr(ctx, x0, y0, w, h, h * 0.42); ctx.fillStyle = 'rgba(18,20,26,0.62)'; ctx.fill();
-  if (q.icon) drawIcon(ctx, x0 + padX + size * 0.45, q.y + size * 0.16, size * 0.62);
-  drawText(ctx, q.str, x0 + padX + iconW, y0 + padY, size, '#ffffff');
-  ctx.restore();
-}
-
-// ---------------- 算一幀 ----------------
-const LAYERS = [];
-function getLayer(i, W, H) { if (!LAYERS[i] || LAYERS[i].width !== W || LAYERS[i].height !== H) LAYERS[i] = createCanvas(W, H); return LAYERS[i]; }
-function renderFrame(scene, t) {
-  const W = scene.W, H = scene.H;
-  const out = createCanvas(W, H), ctx = out.getContext('2d');
-  const cam = cameraAt(scene, t);
-  // 桌面：跟著鏡頭平移與縮放
-  ctx.save();
-  ctx.translate(W / 2, H / 2); ctx.scale(cam.zoom, cam.zoom); ctx.translate(-cam.x * PITCH, -cam.y * PITCH);
-  ctx.fillStyle = ctx.createPattern(getTable(scene.seed), 'repeat');
-  ctx.fillRect(-W * 2, -H * 2, W * 4, H * 4);
-  ctx.restore();
-  const states = [];
-  for (const b of scene.bricks) { const s = brickState(b, t); if (s) states.push(s); }
-  // 地面陰影：八個角沿光線投到桌面，取凸包。依高度分三層（越高的磚塊陰影越淡越糊），
-  // 同一層先聯集再模糊，疊影不會變成兩倍黑。
-  const layers = [getLayer(0, W, H), getLayer(1, W, H), getLayer(2, W, H)];
-  for (const l of layers) { const c = l.getContext('2d'); c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, W, H); c.fillStyle = '#000'; }
-  for (const s of states) {
-    const pts = [];
-    for (let i = 0; i < 8; i++) {
-      const x = s.x + (i & 1 ? s.w : 0), y = s.y + (i & 2 ? s.d : 0), z = s.z + (i & 4 ? s.h : 0);
-      pts.push(project(x + z * LIGHT.x, y + z * LIGHT.y, 0, cam, W, H));
+    let end = 0;
+    for (const m of S.models) {
+      if (isFinite(m.t1)) end = Math.max(end, m.t1);
+      if (m.build) end = Math.max(end, m.build.to);
+      if (m.remove) end = Math.max(end, m.remove.to);
+      if (m.move && m.move.length) end = Math.max(end, m.move[m.move.length - 1][0]);
     }
-    const hz = s.z + s.h / 2, lc = layers[hz > 6 ? 2 : hz > 2.5 ? 1 : 0].getContext('2d');
-    poly(lc, hull(pts)); lc.fill();
-  }
-  const SH = [[0.3, 5], [0.2, 10], [0.11, 18]];
-  for (let i = 2; i >= 0; i--) {
-    ctx.save(); ctx.filter = 'blur(' + (SH[i][1] * cam.zoom).toFixed(1) + 'px)'; ctx.globalAlpha = SH[i][0]; ctx.drawImage(layers[i], 0, 0); ctx.restore();
-  }
-  for (const o of scene.outlines) {
-    if (t < o.t0 || t >= o.t1) continue;
-    const pts = [project(o.x, o.y, 0, cam, W, H), project(o.x + o.w, o.y, 0, cam, W, H), project(o.x + o.w, o.y + o.d, 0, cam, W, H), project(o.x, o.y + o.d, 0, cam, W, H)];
-    ctx.save(); poly(ctx, pts); ctx.fillStyle = 'rgba(255,255,255,0.14)'; ctx.fill();
-    ctx.setLineDash([9 * cam.zoom, 7 * cam.zoom]); ctx.strokeStyle = 'rgba(40,28,16,0.7)'; ctx.lineWidth = 2.4 * cam.zoom; ctx.stroke(); ctx.restore();
-  }
-  // 虛線（拆解線、鍵線）緊接在自己的磚塊之前畫：會蓋在下面的磚塊上，又被自己的磚塊擋住
-  for (const s of sortBricks(states)) { drawGuide(ctx, s, cam, W, H); drawBrick(ctx, s, cam, W, H); }
-  for (const q of scene.captions) drawCaption(ctx, q, t, W, H);
-  // 暗角
-  const v = ctx.createRadialGradient(W / 2, H / 2, H * 0.55, W / 2, H / 2, H * 1.1);
-  v.addColorStop(0, 'rgba(20,12,4,0)'); v.addColorStop(1, 'rgba(20,12,4,0.32)');
-  ctx.fillStyle = v; ctx.fillRect(0, 0, W, H);
-  // 定格閃爍：每一格一點亮度差（很小，只是讓畫面不要像電腦輸出）
-  const fl = h3(Math.floor(t * STEP + 1e-6), scene.seed, 77) - 0.5;
-  ctx.fillStyle = fl < 0 ? 'rgba(0,0,0,' + (-fl * 0.05).toFixed(3) + ')' : 'rgba(255,255,255,' + (fl * 0.035).toFixed(3) + ')';
-  ctx.fillRect(0, 0, W, H);
-  return out;
+    for (const q of S.captions) end = Math.max(end, isFinite(q.t1) ? q.t1 : q.t0 + 1);
+    S.DUR = end;
+    S.fitCam = fitCamera(S);
+    return S;
+  };
+  return S;
 }
 
 module.exports = {
-  createScene: createScene, renderFrame: renderFrame, loadHanzi: loadHanzi,
-  project: project, sortBricks: sortBricks, brickState: brickState, studPositions: studPositions, textWidth: textWidth,
-  PITCH: PITCH, ZK: ZK, BRICK_H: BRICK_H, PLATE_H: PLATE_H, STUD_R: STUD_R, STUD_H: STUD_H, STEP: STEP, LIGHT: LIGHT
+  createScene: createScene, renderFrame: renderFrame, loadHanzi: loadHanzi, setHanzi: setHanzi,
+  project: project, prepareModel: prepareModel, visibleFaces: visibleFaces, modelState: modelState, planDraw: planDraw,
+  cellKey: cellKey, hexOverlap: hexOverlap, textWidth: textWidth, fitCamera: fitCamera,
+  U: U, STEP: STEP, TEX: TEX, FACES: FACES, LIGHT: LIGHT
 };
