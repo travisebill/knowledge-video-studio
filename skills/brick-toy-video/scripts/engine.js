@@ -50,8 +50,9 @@ function rr(ctx, x, y, w, h, r) {
 }
 
 // ---------------- 中文筆順資料 ----------------
-let HANZI = null;
+let HANZI = null, HANZI_TEST = null;
 function loadHanzi() {
+  if (HANZI_TEST) return HANZI_TEST;
   if (HANZI) return HANZI;
   let j = { chars: {} };
   try { j = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'data', 'hanzi.json'), 'utf8')); }
@@ -59,6 +60,8 @@ function loadHanzi() {
   HANZI = { box: j.box || 1024, base: j.baseline || 900, chars: j.chars };
   return HANZI;
 }
+// 測試用：改用另一組筆順資料（傳 null 換回 data/hanzi.json）
+function setHanzi(data) { HANZI_TEST = data ? { box: data.box || 1024, base: data.baseline || 900, chars: data.chars } : null; }
 
 // ---------------- 內建字形：數字、符號與拉丁字母 ----------------
 // 每個字形畫在 0..1 的方框裡（y 向下）、寬 0.62，用圓頭線條畫。
@@ -629,7 +632,7 @@ function createScene(opts) {
 }
 
 module.exports = {
-  createScene: createScene, renderFrame: renderFrame, loadHanzi: loadHanzi,
+  createScene: createScene, renderFrame: renderFrame, loadHanzi: loadHanzi, setHanzi: setHanzi,
   project: project, prepareModel: prepareModel, visibleFaces: visibleFaces, modelState: modelState, planDraw: planDraw,
   cellKey: cellKey, hexOverlap: hexOverlap, textWidth: textWidth, fitCamera: fitCamera,
   U: U, STEP: STEP, TEX: TEX, FACES: FACES, LIGHT: LIGHT

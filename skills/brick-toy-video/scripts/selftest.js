@@ -28,6 +28,9 @@ function hash(n) { let x = Math.imul(n | 0, 2654435761) >>> 0; x ^= x >>> 15; x 
 let bad = 0;
 const check = (ok, msg) => { console.log((ok ? '[OK]   ' : '[FAIL] ') + msg); if (!ok) bad++; };
 const W = 1920, H = 1080, CAM = { x: 0, y: 0, zoom: 1 }, EPS = 1e-6;
+// 自我檢查不依賴 data/hanzi.json：一開始就換成一組合成的筆順資料（每個字是一個實心方塊）
+const SQ = 'M120 120 L904 120 L904 904 L120 904 Z';
+E.setHanzi({ box: 1024, baseline: 900, chars: { '方': { strokes: [SQ] }, '塊': { strokes: [SQ] }, '世': { strokes: [SQ] }, '界': { strokes: [SQ] } } });
 const mk = (o) => { const S = createScene(Object.assign({ W: W, H: H, blocks: K.BLOCKS, clouds: false }, o || {})); S.cam([[0, 0, 0, 1]]); return S; };
 const block = (type) => { const m = K.model(1, 1, 1); K.set(m, 0, 0, 0, type); return m; };
 const facesOf = (mdl) => { const m = { vox: mdl.vox, w: mdl.w, d: mdl.d, h: mdl.h, flip: false }; E.prepareModel(m, K.BLOCKS); return visibleFaces({ blocks: K.BLOCKS }, m, 1); };
@@ -181,14 +184,19 @@ for (const m of sc12.models) for (const c of m.cells) for (let i = 0; i < 8; i++
 }
 check(Math.abs(q12[0] - W / 2) <= 2 && Math.abs(q12[1] - H / 2) <= 2 && (fit12.zoom * 4) % 1 === 0 && fit12.zoom >= 0.75 && ok12, '鏡頭：K.cam 看向的點落在畫面中心；自動取景縮放 ' + fit12.zoom + ' 是 0.25 的倍數，全部方塊在畫面內');
 
-// 13. 字幕
-const S13 = mk(); S13.at(0.1); S13.caption('方塊世界 H2O 1/2、。', { t1: 5 });
-const d13 = px(S13.finish(), 1);
-let white = 0;
-for (let y = H - 160; y <= H - 40; y++) for (let x = 500; x <= 1420; x++) { const i = (y * W + x) * 4; if (d13[i] > 235 && d13[i + 1] > 235 && d13[i + 2] > 235) white++; }
+// 13. 字幕：中文、拉丁字母與標點都畫得出來；換回真正的資料後，沒烘焙的字會報錯
+const whiteIn = function (str) {
+  const S = mk(); S.at(0.1); S.caption(str, { t1: 5 });
+  const d = px(S.finish(), 1);
+  let n = 0;
+  for (let y = H - 160; y <= H - 40; y++) for (let x = 400; x <= 1520; x++) { const i = (y * W + x) * 4; if (d[i] > 235 && d[i + 1] > 235 && d[i + 2] > 235) n++; }
+  return n;
+};
+const wHan = whiteIn('方塊世界'), wLat = whiteIn('H2O 1/2、。');
+E.setHanzi(null);
 let threw13 = false;
 try { const X = mk(); X.caption('龘'); } catch (e) { threw13 = /未烘焙/.test(e.message); }
-check(white > 2500 && threw13, '字幕：中文、拉丁字母與標點有畫出來（' + white + ' 個白色像素）；沒烘焙的字會報錯');
+check(wHan > 4000 && wLat > 300 && wLat < wHan / 2 && threw13, '字幕：中文、拉丁字母與標點有畫出來（中文 ' + wHan + ' 個白色像素，拉丁與標點 ' + wLat + ' 個）；沒烘焙的字會報錯');
 
 // 14. 角色
 const S14 = mk(), p14 = K.spawn(S14, K.person(), { x: 2, y: 2, z: 1, t0: 0, move: [[0.5, 2, 2, 1], [2.5, 5, 2, 1]], bob: 0.14, hop: 0.6 });
