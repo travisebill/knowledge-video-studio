@@ -1,71 +1,86 @@
-# 場景 API
+# 方塊世界場景 API
 
-兩層，各自一個檔案：
+引擎在 `src/engine.js`，零件庫在 `src/kit.js`，場景寫在 `src/scene.js`。
+範例見 `scene-example.js`（一座村莊：鋪地形、蓋兩棟房子、種樹、蓋水井、人物與動物走動、字幕與鏡頭）。
 
-- `src/engine.js`：桌面、等距投影、深度排序、陰影、定格跳格、鏡頭、字幕。
-- `src/kit.js`：顏色、磚塊／平板／平磚的選項，以及飛入、抬起、堆疊、拆解、抽換的排程。
+## 座標與畫面
 
-## 座標
+- 單位是方塊。x 往右下、y 往左下、z 往上；模型的原點在最小角 (x, y, z)，往 +x、+y、+z 延伸。
+- 一個方塊在 1080p 是 64×32 像素的菱形頂面加 32 像素高（zoom 1）。鏡頭是正交投影，只能平移與縮放。
+- 只畫頂、左（朝 +y）、右（朝 +x）三個面；被鄰居擋住的面不畫。看不到的底面與背面不畫。
+- 光從左前上方來：頂面最亮、左面次之、右面背光。被擋住的頂面與左面會變暗（陰影）。
 
-單位是凸點間距。x 往右下、y 往左下、z 往上。磚塊以最小角 `(x, y, z)` 與尺寸 `(w, d, h)` 表示；尺寸對齊整數格，`h` 用 `BRICK_H`（磚塊）或 `PLATE_H`（平板）。疊放時 z 用 `BRICK_H`。
+## 場景建構器
 
-## 場景建構
+`js
+const E = require('./engine'), K = require('./kit');
+const S = E.createScene({ W: 1920, H: 1080, blocks: K.BLOCKS });   // 另可設 seed、sky: ['#9fd0fb', '#e9f6ff']、clouds: false、ss: 1
+S.at(3.6);                       // 把時間游標設到 3.6 秒
+S.wait(2);                       // 游標往後 2 秒
+S.model({ vox, w, d, h, x, y, z, scale, t0, t1, build, remove, move, bob, hop, linear, flip, foot });
+S.caption('再蓋房子', { t0: 3.6, t1: 10.4, x, y, size: 52, icon: true });
+S.cam([[0, cx, cy, zoom], [5, cx, cy, zoom]]);   // 鏡頭關鍵幀；不設就自動取景
+const scene = S.finish();        // 算片長 scene.DUR、檢查穿透
+E.renderFrame(scene, t);         // 回傳共用的畫布，要立刻 toBuffer()
+`
 
-```js
-const { createScene, BRICK_H } = require('./engine');
-const S = createScene({ W: 1920, H: 1080 });
-S.at(t);              // 把游標移到絕對時間 t
-S.wait(dt);           // 游標往後 dt 秒
-S.cam([[t, cx, cy, zoom], ...]);   // 鏡頭關鍵幀
-return S.finish();    // 回傳場景物件；S.DUR 是片長
-```
-
-`S.finish()` 會檢查磚塊有沒有互相穿透，有就報錯。
-
-## 磚塊
-
-```js
-S.brick({
-  x, y, z, w, d, h, color,
-  studs,            // 預設 true；平磚設 false
-  text,             // 印在頂面的字（平磚用）
-  t0, t1,           // 出現與消失的時間
-  enter,            // { type: 'arc', dur, from: [dx, dy, dz], arc }：從 from 飛入並卡入
-  exit,             // { type: 'lift', dur, to }：抬起飛走
-  move,             // [[t, x, y, z], ...] 位置關鍵幀
-  guide,            // [x, y, z]：畫一條虛線連回原位
-  bonds,            // [x, y, z]：每個凸點畫一條虛線連到目前位置（鍵線）
-  swapAt, color2    // 在 swapAt 換色
-});
-```
-
-## 字幕與虛線框
-
-```js
-S.caption(str, { x, y, size, icon, t0, t1 });
-S.outline({ x, y, w, d, t0, t1 });
-```
-
-字幕是畫面下方的深色圓角條，白字，左邊一塊小積木；不受鏡頭影響。`S.outline` 是桌面上的虛線框，標出「一整塊」的位置。
+- `build: { from, to, order }` — 方塊依序出現。`order`：`layers`（預設，由下而上）、`wave`（從後角往前掃，同一欄同時出現）、`top`（由上而下）。剛出現的兩格從上方落下。
+- `remove: { from, to }` — 由上而下拆掉。
+- `move: [[t, x, y, z], ...]` — 位置關鍵幀。`bob` 是走路時的跳動高度（方塊為單位），`hop` 是每一步的距離；`linear: true` 等速，否則每段緩入緩出。
+- `flip: true` — 左右鏡像（模型沿 y 軸翻過來）。
+- `foot` — 腳下畫一塊陰影；預設只有小於一格的模型（角色、动物）才有，而且腳下要有方塊。
+- `t0 / t1` — 模型存在的時間；預設從游標開始、一直存在。
+- 整數格上的模型（scale 1、位置是整數、沒有 move）不能互相穿透，`finish()` 會報錯。
 
 ## 零件庫
 
-| 函式 | 用途 |
-|---|---|
-| `K.brick(o)` `K.plate(o)` `K.tile(o)` | 磚塊、平板、印字平磚的選項物件 |
-| `K.place(S, o)` | 從畫面外飛入並卡入；`from` 是起點相對終點的位移 |
-| `K.lift(b, t1, o)` | 在 t1 之前抬起飛走 |
-| `K.stack(S, list, t0, gap)` | 依序堆疊 |
-| `K.explode(bricks, o)` | 拆解：拉開、保持、收回，並畫虛線連回原位 |
-| `K.hover(bricks, t0, t1, h)` | 懸浮：卡上凸點後抬起 h，每個凸點畫一條虛線連到磚塊（鍵線） |
-| `K.swap(S, old, neu, t0)` | 抽換 |
+`js
+K.BLOCKS                                  // 方塊表
+K.model(w, d, h)                          // 空模型
+K.set(m, x, y, z, type) / K.del(m, x, y, z)
+K.box(m, x0, y0, z0, x1, y1, z1, type)    // 實心長方體（含兩端）
+K.hollow(m, x0, y0, z0, x1, y1, z1, type) // 外殼
+K.merge(dst, src, ox, oy, oz)             // 把 src 併進 dst
 
-顏色：`RED` `BLUE` `YELLOW` `GREEN` `ORANGE` `WHITE` `BLACK` `GREY` `DGREY` `TAN` `AZURE`。任何 hex 都能直接用。
+K.terrain(w, d, fn)                       // 三層地形；fn(x, y) 回傳地表方塊。放在 z = -2 時地表頂端在 z = 1
+K.house({ w, d, h, roof, wall, base, corner, chimney })   // 門朝 +y，屋頂多出一格屋簷
+K.tree({ kind: 'oak' | 'birch' | 'pine', h, r })
+K.well()
+K.person({ skin, hair, shirt, pants, shoe })   // 正面朝 +x
+K.sheep() / K.pig() / K.cow() / K.chicken()
+
+K.build(S, model, { x, y, z, t0, dur, order, flip, remove })          // 蓋起一個模型
+K.spawn(S, model, { x, y, z, t0, move, bob, hop, linear, flip })       // 角色或動物（scale 0.125）出現並走動
+K.cam(t, x, y, z, zoom)   // 看向世界座標 (x, y, z) 的鏡頭關鍵幀
+`
+
+方塊：
+
+- 有像素材質：`grass dirt stone cobble log planks leaves birch birchLeaves pineLeaves brick roof slate thatch sand path crop hay door`
+- 透明：`glass`、`water`
+- 純色（給角色與動物用，縮得很小也不會閃）：`white red orange yellow green cyan blue purple pink brown grey black skin hair eye mouth snout horn`
+
+## 鏡頭
+
+- 鏡頭值是 `[cx, cy, zoom]`：畫面中心對到 `x - y = cx`、`(x + y) / 2 - z = cy` 的位置。用 `K.cam(t, x, y, z, zoom)` 產生，不要自己算。
+- 沒有用 `S.cam()` 指定時，`finish()` 會把所有方塊投影後的範圍框進畫面，下方留 12% 給字幕。
+- 自動取景與 `K.cam` 的縮放都取 0.25 的倍數，讓材質像素落在整數上。鏡頭停住時畫面最銳利。
+- 移動中的鏡頭是 24 fps；材質像素在移動時會略微不齊，這是像素風格的正常現象。
 
 ## 文字
 
-中文字要先烘焙（`node tools/bake-hanzi.js`），用筆順資料的字形填色。數字、`+ - = / × . : ?` 與拉丁字母 A–Z 是內建的向量字形，不需要烘焙。
+- 字幕是畫面下方的深色圓角條，左邊一個小草方塊圖示。
+- 中文字要先烘焙：`node tools/bake-hanzi.js <字>`。沒烘焙的字在 `S.caption()` 就會報錯。
+- 內建字形：0–9、`/ + - = × . : ?`、A–Z、`、，。！`。其他符號會被當成空白。
 
-## 渲染
+## 畫的順序
 
-`renderFrame(scene, t)` 回傳畫布。積木的動作以 12 fps 跳格，鏡頭不跳格。鏡頭 `(cx, cy)` 是畫面中心對到的 `(x - y)` 與 `((x + y) / 2 - z)`。
+- 整數格上的方塊依 (x, y, z) 的字典序畫，後面的自然蓋住前面的。
+- 角色與動物當成一個盒子插進去：畫在所有被它擋住的方塊之後、所有擋住它的方塊之前。
+- 字典序偶爾會讓這兩種方塊的順序相反，引擎會把中間那一段方塊重排一次。
+- 三個東西互相擋住時沒有正確順序，引擎會選一個。
+
+## 品質
+
+- 預設以 2 倍解析度作畫再縮回 1080p，斜邊才不會有鋸齒（`ss: 1` 可關掉，渲染較快）。
+- 同一個 t 一定產生同一張畫；全片渲染約每幀 0.3 秒。
