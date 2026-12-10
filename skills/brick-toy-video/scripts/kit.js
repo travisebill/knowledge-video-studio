@@ -45,6 +45,17 @@ function explode(bricks, o) {
   });
   return bricks;
 }
+// 懸浮：磚塊卡上凸點後往上抬起 h，每個凸點畫一條虛線連到磚塊（原子價的鍵線）。
+// 給了 tDown：tDown 起降回凸點（0.4 秒），降回去之後不再畫鍵線。
+function hover(bricks, t0, t1, h, tDown) {
+  const up = h === undefined ? 1.5 : h;
+  bricks.forEach(function (b) {
+    b.bonds = [b.x, b.y, b.z];
+    b.move = [[t0, b.x, b.y, b.z], [t1, b.x, b.y, b.z + up]];
+    if (tDown !== undefined) { b.move.push([tDown, b.x, b.y, b.z + up], [tDown + 0.4, b.x, b.y, b.z]); b.bondsEnd = tDown + 0.4; }
+  });
+  return bricks;
+}
 // 抽換：舊的抬起飛走，新的在 t0 飛入同一個位置
 function swap(S, old, neu, t0) {
   lift(old, t0 + 0.2);
@@ -53,5 +64,5 @@ function swap(S, old, neu, t0) {
 
 module.exports = {
   RED: RED, BLUE: BLUE, YELLOW: YELLOW, GREEN: GREEN, ORANGE: ORANGE, WHITE: WHITE, BLACK: BLACK, GREY: GREY, DGREY: DGREY, TAN: TAN, AZURE: AZURE,
-  brick: brick, plate: plate, tile: tile, place: place, lift: lift, stack: stack, explode: explode, swap: swap
+  brick: brick, plate: plate, tile: tile, place: place, lift: lift, stack: stack, explode: explode, hover: hover, swap: swap
 };

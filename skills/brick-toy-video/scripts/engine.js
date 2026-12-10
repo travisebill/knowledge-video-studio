@@ -68,7 +68,7 @@ function loadHanzi() {
   return HANZI;
 }
 
-// ---------------- 內建字形：數字與符號 ----------------
+// ---------------- 內建字形：數字、符號與拉丁字母 ----------------
 // 每個字形畫在 0..1 的方框裡（y 向下）、寬 0.62，用圓頭線條畫，看起來像玩具上的印刷字。
 const GLYPHS = {
   '0': function (c) { c.ellipse(0.31, 0.5, 0.2, 0.38, 0, 0, Math.PI * 2); },
@@ -88,7 +88,33 @@ const GLYPHS = {
   '×': function (c) { c.moveTo(0.1, 0.3); c.lineTo(0.52, 0.7); c.moveTo(0.52, 0.3); c.lineTo(0.1, 0.7); },
   '.': function (c) { c.moveTo(0.16, 0.86); c.lineTo(0.16, 0.87); },
   ':': function (c) { c.moveTo(0.16, 0.36); c.lineTo(0.16, 0.37); c.moveTo(0.16, 0.84); c.lineTo(0.16, 0.87); },
-  '?': function (c) { c.moveTo(0.1, 0.3); c.ellipse(0.31, 0.3, 0.21, 0.2, 0, Math.PI, Math.PI * 2.5); c.lineTo(0.31, 0.66); c.moveTo(0.31, 0.86); c.lineTo(0.31, 0.87); }
+  '?': function (c) { c.moveTo(0.1, 0.3); c.ellipse(0.31, 0.3, 0.21, 0.2, 0, Math.PI, Math.PI * 2.5); c.lineTo(0.31, 0.66); c.moveTo(0.31, 0.86); c.lineTo(0.31, 0.87); },
+  A: function (c) { c.moveTo(0.06, 0.9); c.lineTo(0.31, 0.1); c.lineTo(0.56, 0.9); c.moveTo(0.15, 0.62); c.lineTo(0.47, 0.62); },
+  B: function (c) { c.moveTo(0.08, 0.1); c.lineTo(0.08, 0.9); c.moveTo(0.08, 0.1); c.lineTo(0.30, 0.1); c.ellipse(0.30, 0.29, 0.19, 0.19, 0, -Math.PI / 2, Math.PI / 2); c.lineTo(0.08, 0.48); c.moveTo(0.08, 0.48); c.lineTo(0.32, 0.48); c.ellipse(0.32, 0.69, 0.21, 0.21, 0, -Math.PI / 2, Math.PI / 2); c.lineTo(0.08, 0.9); },
+  C: function (c) { c.ellipse(0.33, 0.5, 0.25, 0.4, 0, Math.PI * 1.5 + 0.65, Math.PI * 0.5 - 0.65, true); },
+  D: function (c) { c.moveTo(0.08, 0.1); c.lineTo(0.08, 0.9); c.lineTo(0.26, 0.9); c.ellipse(0.26, 0.5, 0.28, 0.4, 0, Math.PI / 2, -Math.PI / 2, true); c.lineTo(0.08, 0.1); },
+  E: function (c) { c.moveTo(0.52, 0.1); c.lineTo(0.08, 0.1); c.lineTo(0.08, 0.9); c.lineTo(0.52, 0.9); c.moveTo(0.08, 0.5); c.lineTo(0.44, 0.5); },
+  F: function (c) { c.moveTo(0.52, 0.1); c.lineTo(0.08, 0.1); c.lineTo(0.08, 0.9); c.moveTo(0.08, 0.5); c.lineTo(0.44, 0.5); },
+  G: function (c) { c.ellipse(0.33, 0.5, 0.25, 0.4, 0, Math.PI * 1.5 + 0.65, 0, true); c.lineTo(0.34, 0.5); },
+  H: function (c) { c.moveTo(0.08, 0.1); c.lineTo(0.08, 0.9); c.moveTo(0.54, 0.1); c.lineTo(0.54, 0.9); c.moveTo(0.08, 0.5); c.lineTo(0.54, 0.5); },
+  I: function (c) { c.moveTo(0.31, 0.1); c.lineTo(0.31, 0.9); },
+  J: function (c) { c.moveTo(0.46, 0.1); c.lineTo(0.46, 0.66); c.ellipse(0.28, 0.66, 0.18, 0.24, 0, 0, Math.PI); },
+  K: function (c) { c.moveTo(0.08, 0.1); c.lineTo(0.08, 0.9); c.moveTo(0.54, 0.1); c.lineTo(0.08, 0.56); c.moveTo(0.22, 0.44); c.lineTo(0.56, 0.9); },
+  L: function (c) { c.moveTo(0.08, 0.1); c.lineTo(0.08, 0.9); c.lineTo(0.52, 0.9); },
+  M: function (c) { c.moveTo(0.06, 0.9); c.lineTo(0.06, 0.1); c.lineTo(0.31, 0.62); c.lineTo(0.56, 0.1); c.lineTo(0.56, 0.9); },
+  N: function (c) { c.moveTo(0.08, 0.9); c.lineTo(0.08, 0.1); c.lineTo(0.54, 0.9); c.lineTo(0.54, 0.1); },
+  O: function (c) { c.ellipse(0.31, 0.5, 0.24, 0.4, 0, 0, Math.PI * 2); },
+  P: function (c) { c.moveTo(0.08, 0.9); c.lineTo(0.08, 0.1); c.lineTo(0.30, 0.1); c.ellipse(0.30, 0.31, 0.21, 0.21, 0, -Math.PI / 2, Math.PI / 2); c.lineTo(0.08, 0.52); },
+  Q: function (c) { c.ellipse(0.31, 0.5, 0.24, 0.4, 0, 0, Math.PI * 2); c.moveTo(0.36, 0.68); c.lineTo(0.58, 0.94); },
+  R: function (c) { c.moveTo(0.08, 0.9); c.lineTo(0.08, 0.1); c.lineTo(0.30, 0.1); c.ellipse(0.30, 0.31, 0.21, 0.21, 0, -Math.PI / 2, Math.PI / 2); c.lineTo(0.08, 0.52); c.moveTo(0.30, 0.52); c.lineTo(0.56, 0.9); },
+  S: function (c) { c.ellipse(0.31, 0.3, 0.22, 0.2, 0, Math.PI * 1.5 + 0.7, Math.PI * 0.5, true); c.ellipse(0.31, 0.7, 0.23, 0.2, 0, -Math.PI / 2, Math.PI / 2 + 0.7); },
+  T: function (c) { c.moveTo(0.04, 0.1); c.lineTo(0.58, 0.1); c.moveTo(0.31, 0.1); c.lineTo(0.31, 0.9); },
+  U: function (c) { c.moveTo(0.08, 0.1); c.lineTo(0.08, 0.62); c.ellipse(0.31, 0.62, 0.23, 0.28, 0, Math.PI, 0, true); c.lineTo(0.54, 0.1); },
+  V: function (c) { c.moveTo(0.05, 0.1); c.lineTo(0.31, 0.9); c.lineTo(0.57, 0.1); },
+  W: function (c) { c.moveTo(0.03, 0.1); c.lineTo(0.17, 0.9); c.lineTo(0.31, 0.3); c.lineTo(0.45, 0.9); c.lineTo(0.59, 0.1); },
+  X: function (c) { c.moveTo(0.07, 0.1); c.lineTo(0.55, 0.9); c.moveTo(0.55, 0.1); c.lineTo(0.07, 0.9); },
+  Y: function (c) { c.moveTo(0.06, 0.1); c.lineTo(0.31, 0.52); c.lineTo(0.56, 0.1); c.moveTo(0.31, 0.52); c.lineTo(0.31, 0.9); },
+  Z: function (c) { c.moveTo(0.07, 0.1); c.lineTo(0.55, 0.1); c.lineTo(0.07, 0.9); c.lineTo(0.55, 0.9); }
 };
 const ADV_HAN = 1.08, ADV_ASC = 0.68, ADV_SPACE = 0.36;
 function textWidth(str, size) {
@@ -225,12 +251,13 @@ function createScene(opts) {
   S.wait = function (dt) { S.cursor += dt; return S; };
 
   // 磚塊。enter: { type: 'arc', dur, from: [dx, dy, dz], arc } 從 from 沿弧線飛入並卡入；exit: { type: 'lift', dur, to } 抬起飛走。
-  // move: [[t, x, y, z], ...] 位置關鍵幀；guide: [x, y, z] 畫一條虛線連回原位；text: 印在頂面的字；swapAt / color2: 在 swapAt 換色。
+  // move: [[t, x, y, z], ...] 位置關鍵幀；guide: [x, y, z] 畫一條虛線連回原位；bonds: [x, y, z] 每個凸點畫一條虛線連到目前位置（鍵線）；
+  // bondsEnd: 鍵線只畫到這個時間（原子降回凸點之後）。text: 印在頂面的字；swapAt / color2: 在 swapAt 換色。
   S.brick = function (o) {
     o = o || {};
     const b = Object.assign({
       id: S.nextId++, x: 0, y: 0, z: 0, w: 2, d: 4, h: BRICK_H, color: '#c8281e', studs: true, text: null,
-      t0: S.cursor, t1: Infinity, enter: { type: 'none' }, exit: { type: 'none' }, move: null, guide: null, swapAt: null, color2: null
+      t0: S.cursor, t1: Infinity, enter: { type: 'none' }, exit: { type: 'none' }, move: null, guide: null, bonds: null, bondsEnd: null, swapAt: null, color2: null
     }, o);
     if (b.text) for (const ch of b.text) if (HANZI_RE.test(ch) && !loadHanzi().chars[ch]) throw new Error('字元未烘焙：' + ch + '（先跑 node tools/bake-hanzi.js ' + b.text + '）');
     S.bricks.push(b);
@@ -295,11 +322,13 @@ function brickState(b, t) {
   let x = b.x, y = b.y, z = b.z;
   if (b.move) { const v = track3(b.move, ts); x = v[0]; y = v[1]; z = v[2]; }
   const en = b.enter;
+  let flying = false;   // 飛入與飛走的途中不算停在定位上，鍵線不畫
   if (en.type === 'arc') {
     const u = clamp((ts - b.t0) / en.dur, 0, 1);
     if (u < 1) {
       const e = easeOut(u), f = en.from || [0, 0, 12];
       x += f[0] * (1 - e); y += f[1] * (1 - e); z += f[2] * (1 - e) + Math.sin(Math.PI * u) * (en.arc || 0);
+      flying = true;
     } else {
       const k = Math.round((ts - (b.t0 + en.dur)) * STEP);   // 卡入後的兩格回彈
       if (k === 0) z += 0.09; else if (k === 1) z += 0.03;
@@ -308,9 +337,9 @@ function brickState(b, t) {
   const ex = b.exit;
   if (ex.type === 'lift') {
     const u = clamp((ts - (b.t1 - ex.dur)) / ex.dur, 0, 1);
-    if (u > 0) { const e = u * u, f = ex.to || [0, 0, 12]; x += f[0] * e; y += f[1] * e; z += f[2] * e; }
+    if (u > 0) { const e = u * u, f = ex.to || [0, 0, 12]; x += f[0] * e; y += f[1] * e; z += f[2] * e; flying = true; }
   }
-  return { id: b.id, x: x, y: y, z: z, w: b.w, d: b.d, h: b.h, studs: b.studs, text: b.text, guide: b.guide,
+  return { id: b.id, x: x, y: y, z: z, w: b.w, d: b.d, h: b.h, studs: b.studs, text: b.text, guide: b.guide, bonds: (b.bonds && !flying && (b.bondsEnd === null || ts < b.bondsEnd)) ? b.bonds : null,
     color: (b.swapAt !== null && ts >= b.swapAt) ? b.color2 : b.color };
 }
 
@@ -386,6 +415,21 @@ function drawFaceText(ctx, s, cam, W, H) {
   ctx.restore();
 }
 function drawGuide(ctx, s, cam, W, H) {
+  if (s.bonds) {   // 鍵線：每個凸點一條，從卡上去的位置連到目前位置
+    const g = s.bonds;
+    if (s.z - g[2] < STUD_H + 0.05) return;
+    // 白色的鍵線加一道深色襯底：在紅、黑、藍、白的磚面上都看得到
+    ctx.save(); ctx.setLineDash([6 * cam.zoom, 5 * cam.zoom]); ctx.lineCap = 'round';
+    for (let pass = 0; pass < 2; pass++) {
+      ctx.strokeStyle = pass ? '#fffaf0' : 'rgba(30,18,8,0.5)'; ctx.lineWidth = (pass ? 2.2 : 4.6) * cam.zoom;
+      for (let i = 0; i < s.w; i++) for (let j = 0; j < s.d; j++) {
+        const a = project(g[0] + i + 0.5, g[1] + j + 0.5, g[2] + STUD_H, cam, W, H), b = project(s.x + i + 0.5, s.y + j + 0.5, s.z, cam, W, H);
+        ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+      }
+    }
+    ctx.restore();
+    return;
+  }
   if (!s.guide) return;
   const a = project(s.guide[0] + s.w / 2, s.guide[1] + s.d / 2, s.guide[2] + s.h / 2, cam, W, H);
   const b = project(s.x + s.w / 2, s.y + s.d / 2, s.z + s.h / 2, cam, W, H);
@@ -455,8 +499,8 @@ function renderFrame(scene, t) {
     ctx.save(); poly(ctx, pts); ctx.fillStyle = 'rgba(255,255,255,0.14)'; ctx.fill();
     ctx.setLineDash([9 * cam.zoom, 7 * cam.zoom]); ctx.strokeStyle = 'rgba(40,28,16,0.7)'; ctx.lineWidth = 2.4 * cam.zoom; ctx.stroke(); ctx.restore();
   }
-  for (const s of states) drawGuide(ctx, s, cam, W, H);
-  for (const s of sortBricks(states)) drawBrick(ctx, s, cam, W, H);
+  // 虛線（拆解線、鍵線）緊接在自己的磚塊之前畫：會蓋在下面的磚塊上，又被自己的磚塊擋住
+  for (const s of sortBricks(states)) { drawGuide(ctx, s, cam, W, H); drawBrick(ctx, s, cam, W, H); }
   for (const q of scene.captions) drawCaption(ctx, q, t, W, H);
   // 暗角
   const v = ctx.createRadialGradient(W / 2, H / 2, H * 0.55, W / 2, H / 2, H * 1.1);

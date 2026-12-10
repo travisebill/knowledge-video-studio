@@ -34,6 +34,7 @@ S.brick({
   exit,             // { type: 'lift', dur, to }：抬起飛走
   move,             // [[t, x, y, z], ...] 位置關鍵幀
   guide,            // [x, y, z]：畫一條虛線連回原位
+  bonds,            // [x, y, z]：每個凸點畫一條虛線連到目前位置（鍵線）
   swapAt, color2    // 在 swapAt 換色
 });
 ```
@@ -56,13 +57,14 @@ S.outline({ x, y, w, d, t0, t1 });
 | `K.lift(b, t1, o)` | 在 t1 之前抬起飛走 |
 | `K.stack(S, list, t0, gap)` | 依序堆疊 |
 | `K.explode(bricks, o)` | 拆解：拉開、保持、收回，並畫虛線連回原位 |
+| `K.hover(bricks, t0, t1, h)` | 懸浮：卡上凸點後抬起 h，每個凸點畫一條虛線連到磚塊（鍵線） |
 | `K.swap(S, old, neu, t0)` | 抽換 |
 
 顏色：`RED` `BLUE` `YELLOW` `GREEN` `ORANGE` `WHITE` `BLACK` `GREY` `DGREY` `TAN` `AZURE`。任何 hex 都能直接用。
 
 ## 文字
 
-中文字要先烘焙（`node tools/bake-hanzi.js`），用筆順資料的字形填色。數字與 `+ - = / × . : ?` 是內建的向量字形，不需要烘焙。
+中文字要先烘焙（`node tools/bake-hanzi.js`），用筆順資料的字形填色。數字、`+ - = / × . : ?` 與拉丁字母 A–Z 是內建的向量字形，不需要烘焙。
 
 ## 渲染
 
