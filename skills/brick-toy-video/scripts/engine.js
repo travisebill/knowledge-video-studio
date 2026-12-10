@@ -5,7 +5,9 @@
 // 媒材模型：
 //   方塊  單位立方體，貼 16×16 的像素材質或純色；頂、左、右三個可見面以明暗區分。
 //   模型  一組方塊；只畫露在外面的面。
-//   排序  整數格上的方塊依 (x, y, z) 的字典序畫就是正確的遮擋順序；角色與動物當成一個盒子插進去。
+//   排序  整數格上的方塊依 (x, y, z) 的字典序畫就是正確的遮擋順序；角色與動物當成一個盒子插進去；
+//         盒子與方塊相交時，頂面比較高的那一個畫在後面。
+//   透明  水與玻璃是半透明方塊；solidWater 會先在透明方塊的範圍鋪一層天空色，雲不會從水裡透出來。
 //   蓋起  方塊依序出現（12 fps 跳格），剛出現的兩格從上方落下。
 //   光影  光從左前上方來：頂面最亮、左面次之、右面背光；被擋住的頂面與左面會變暗。
 //   實體  人物與動物用小方塊（scale 0.125）做成；移動平滑，走路時上下跳動，腳下有一塊陰影。
@@ -187,8 +189,8 @@ function prepareModel(m, blocks) {
       order.forEach(function (o, r) { m.appear[o[0]] = m.build.from + Math.floor(r / n * steps) / STEP; });
     }
   }
-  if (m.remove) {   // 拆除：由上而下
-    const order = rank(function (c) { return -c[2] * 1000 + c[0] + c[1]; });
+  if (m.remove) {   // 拆除：預設由上而下；order: 'layers' 由下而上
+    const order = rank(function (c) { return m.remove.order === 'layers' ? c[2] * 1000 + c[0] + c[1] : -c[2] * 1000 + c[0] + c[1]; });
     const steps = Math.max(1, Math.round((m.remove.to - m.remove.from) * STEP));
     m.vanish = [];
     order.forEach(function (o, r) { m.vanish[o[0]] = m.remove.from + Math.floor(r / n * steps) / STEP; });
@@ -300,7 +302,11 @@ function planDraw(scene, states, ts) {
     if (!hexOverlap(c.x, c.y, c.z, c.x + 1, c.y + 1, c.z + 1, b.x, b.y, b.z, b.x1, b.y1, b.z1)) return 0;
     if (c.x + 1 <= b.x + EPS || c.y + 1 <= b.y + EPS || c.z + 1 <= b.z + EPS) return 1;
     if (b.x1 <= c.x + EPS || b.y1 <= c.y + EPS || b.z1 <= c.z + EPS) return 2;
-    return 0;
+    // 兩個體積相交：沒有嚴格的前後。看重疊的地方誰的頂面、左面、右面比較靠鏡頭（先比頂面，再來左面、右面）
+    const dz = c.z + 1 - b.z1, dy = c.y + 1 - b.y1, dx = c.x + 1 - b.x1;
+    if (Math.abs(dz) > EPS) return dz > 0 ? 2 : 1;
+    if (Math.abs(dy) > EPS) return dy > 0 ? 2 : 1;
+    return dx > EPS ? 2 : 1;
   };
   // 把字典序在 [minQ, maxP] 之間的方塊重排成：被盒子擋住的全部排在擋住盒子的之前
   const reorder = function (b, maxP, minQ) {
@@ -552,6 +558,20 @@ function renderFrame(scene, t) {
   const states = [];
   for (const m of scene.models) { prepareModel(m, scene.blocks); const s = modelState(m, t); if (s) states.push(s); }
   const order = planDraw(scene, states, ts);
+  if (scene.solidWater) {   // 透明方塊的範圍先鋪一層天空色：雲不會從水裡透出來
+    ctx.fillStyle = sky; ctx.strokeStyle = sky; ctx.lineWidth = 1.5;
+    for (const it of order) {
+      if (!it.cell) continue;
+      const def = scene.blocks[it.cell.f[4]];
+      if (def.alpha === undefined || def.alpha >= 1) continue;
+      const c = it.cell, f = c.f, F = FACES[f[3]], wx = c.s.x + f[0], wy = c.s.y + f[1], wz = c.s.z + f[2];
+      const O = project(wx + F.o[0], wy + F.o[1], wz + F.o[2], cam, W, H);
+      const Ou = project(wx + F.o[0] + F.u[0], wy + F.o[1] + F.u[1], wz + F.o[2] + F.u[2], cam, W, H);
+      const Ov = project(wx + F.o[0] + F.v[0], wy + F.o[1] + F.v[1], wz + F.o[2] + F.v[2], cam, W, H);
+      ctx.beginPath(); ctx.moveTo(O[0], O[1]); ctx.lineTo(Ou[0], Ou[1]); ctx.lineTo(Ou[0] + Ov[0] - O[0], Ou[1] + Ov[1] - O[1]); ctx.lineTo(Ov[0], Ov[1]); ctx.closePath();
+      ctx.fill(); ctx.stroke();
+    }
+  }
   const grid = new Set();
   let top = -Infinity;
   for (const it of order) {   // 會擋光的方塊
@@ -581,11 +601,11 @@ function renderFrame(scene, t) {
 function createScene(opts) {
   opts = opts || {};
   const W = opts.W || 1920, H = opts.H || 1080, seed = opts.seed || 20261210;
-  const S = { W: W, H: H, seed: seed, ss: opts.ss === undefined ? 2 : opts.ss, blocks: opts.blocks || {}, sky: opts.sky || ['#9fd0fb', '#e9f6ff'],
+  const S = { W: W, H: H, seed: seed, ss: opts.ss === undefined ? 2 : opts.ss, blocks: opts.blocks || {}, sky: opts.sky || ['#9fd0fb', '#e9f6ff'], solidWater: !!opts.solidWater,
     clouds: opts.clouds === false ? [] : makeClouds(seed), models: [], captions: [], cams: [], cursor: 0, nextId: 1, texCache: {}, avgCache: {}, fitCam: null };
   S.at = function (t) { S.cursor = t; return S; };
   S.wait = function (dt) { S.cursor += dt; return S; };
-  // 模型。build: { from, to, order } 依序蓋起；remove: { from, to } 由上而下拆掉；
+  // 模型。build: { from, to, order } 依序蓋起；remove: { from, to, order } 拆掉（預設由上而下，order: 'layers' 由下而上）；
   // move: [[t, x, y, z], ...] 位置關鍵幀；bob / hop: 走路時的跳動高度與每一步的距離；flip: 左右鏡像；
   // foot: 腳下畫一塊陰影（預設：小於一格的模型才有）。
   S.model = function (o) {
@@ -606,14 +626,17 @@ function createScene(opts) {
   };
   S.cam = function (keys) { S.cams = keys; return S; };
   S.finish = function () {
-    const taken = new Map();   // 整數格上的模型不能互相穿透
+    // 整數格上的模型不能在同一時間佔同一格；同一格可以由不同模型先後佔用（置換：舊的 remove、新的 build，時間不重疊）
+    const taken = new Map();
     for (const m of S.models) {
       if (m.scale !== 1 || m.move || !isInt(m.x) || !isInt(m.y) || !isInt(m.z)) continue;
       prepareModel(m, S.blocks);
-      for (const c of m.cells) {
-        const k = cellKey(m.x + c[0], m.y + c[1], m.z + c[2]);
-        if (taken.has(k)) throw new Error('模型互相穿透：#' + taken.get(k) + ' 與 #' + m.id + ' 都佔了 (' + (m.x + c[0]) + ', ' + (m.y + c[1]) + ', ' + (m.z + c[2]) + ')');
-        taken.set(k, m.id);
+      for (let i = 0; i < m.cells.length; i++) {
+        const c = m.cells[i], k = cellKey(m.x + c[0], m.y + c[1], m.z + c[2]);
+        const from = m.appear ? m.appear[i] : -Infinity, to = m.vanish ? m.vanish[i] : Infinity;
+        const list = taken.get(k);
+        if (list) for (const o of list) if (from < o[1] && o[0] < to) throw new Error('模型互相穿透：#' + o[2] + ' 與 #' + m.id + ' 在同一時間佔了 (' + (m.x + c[0]) + ', ' + (m.y + c[1]) + ', ' + (m.z + c[2]) + ')');
+        if (list) list.push([from, to, m.id]); else taken.set(k, [[from, to, m.id]]);
       }
     }
     let end = 0;

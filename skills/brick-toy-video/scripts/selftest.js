@@ -1,6 +1,6 @@
 'use strict';
 // 引擎自我檢查：node tools/selftest.js
-// 檢查十七件事：
+// 檢查二十件事：
 //   1. 確定性：同一幀重渲 byte 相同；不同時間的畫面不同
 //   2. 投影：x、y、z 三個方向的螢幕位移正確
 //   3. 面數：實心 2×2×2 有 12 個面；空心 3×3×3 有 30 個（外面 27 個、內面 3 個）；單一方塊 3 個
@@ -18,6 +18,9 @@
 //  15. 接縫：鏡頭在非整數位置時，相鄰面之間不會透出背景
 //  16. 超取樣：2 倍與 1 倍的輸出尺寸相同，純色面中心顏色相同
 //  17. 錯誤處理：未知的方塊會報錯
+//  18. 置換：同一格先後由兩個模型佔用（時間不重疊）可以，時間重疊會報錯；由下而上拆除
+//  19. 相交：移動中的模型與整數格的方塊相交時，頂面比較高的那一個蓋住另一個
+//  20. 實心水：solidWater 開啟時，透明方塊後面的雲不會透出來
 const E = require('../src/engine'), K = require('../src/kit');
 const createScene = E.createScene, renderFrame = E.renderFrame, project = E.project, visibleFaces = E.visibleFaces, modelState = E.modelState, planDraw = E.planDraw;
 
@@ -239,6 +242,46 @@ check(sc16b.ss === 2 && renderFrame(sc16b, 1).width === W && renderFrame(sc16a, 
 let threw17 = false;
 try { const X = mk(); X.model({ vox: new Map([[0, 'nope']]), w: 1, d: 1, h: 1 }); X.finish(); } catch (e) { threw17 = /未知的方塊/.test(e.message); }
 check(threw17, '錯誤處理：未知的方塊會報錯');
+
+// 18. 置換
+let ok18 = false, threw18 = false;
+try {
+  const X = mk(), a = K.model(1, 1, 2); K.box(a, 0, 0, 0, 0, 0, 1, 'stone');
+  const b = K.model(1, 1, 2); K.box(b, 0, 0, 0, 0, 0, 1, 'brick');
+  const ma = K.build(X, a, { x: 2, y: 2, z: 0, t0: 0, dur: 0.1, remove: { from: 2, to: 3, order: 'layers' } });
+  const mb = K.build(X, b, { x: 2, y: 2, z: 0, t0: 2, dur: 1 });
+  X.finish();
+  const fa = visibleFaces(X, ma, 2.25), fb = visibleFaces(X, mb, 2.25);   // 2.25 秒：舊的只剩上面一格，新的只出現下面一格
+  ok18 = fa.length === 3 && fa.every(f => f[5] === 1) && fb.length === 3 && fb.every(f => f[5] === 0) && visibleFaces(X, mb, 3.2).length === 5 && visibleFaces(X, ma, 3.2).length === 0;
+} catch (e) { ok18 = false; }
+try {
+  const X = mk(), a = K.model(1, 1, 1); K.set(a, 0, 0, 0, 'stone');
+  K.build(X, a, { x: 2, y: 2, z: 0, t0: 0, dur: 0.1, remove: { from: 2, to: 3 } });   // 2.0 秒拆掉
+  K.build(X, a, { x: 2, y: 2, z: 0, t0: 1.5, dur: 1 });                                  // 1.5 秒就出現：重疊
+  X.finish();
+} catch (e) { threw18 = /穿透/.test(e.message); }
+check(ok18 && threw18, '置換：舊方塊由下而上拆掉後新方塊才出現可以；時間重疊會報錯');
+
+// 19. 相交
+const mk19 = function (cellZ) {
+  const X = mk(), m = K.model(1, 1, 1); K.set(m, 0, 0, 0, 'brick');
+  K.build(X, block('white'), { x: 1, y: 0, z: cellZ, t0: 0, dur: 0.1 });
+  X.model({ vox: m.vox, w: 1, d: 1, h: 1, x: 0.5, y: 0, z: 1.5, scale: 1, t0: 0, move: [[0, 0.5, 0, 1.5]] });   // 與白色方塊相交
+  return px(X.finish(), 1);
+};
+const c19a = rgbAt(mk19(2), ...project(1.25, 1, 2.25, CAM, W, H)), c19b = rgbAt(mk19(1), ...project(1.25, 1, 1.75, CAM, W, H));   // 兩個前臉都蓋到的位置
+check(c19a[0] - c19a[2] < 20 && c19b[0] - c19b[2] > 40, '相交：移動的模型與方塊相交時，頂面比較高的那一個蓋住另一個（方塊較高 ' + c19a.join() + '，模型較高 ' + c19b.join() + '）');
+
+// 20. 實心水
+const mk20 = function (solid) {
+  const X = createScene({ W: W, H: H, blocks: K.BLOCKS, solidWater: solid });
+  X.clouds = [{ x: 0, y: 0, v: 0, rects: [[0, 0, W, H, false]] }];   // 整片天空都是雲
+  X.cam([[0, 0, 0, 1]]);
+  K.build(X, block('water'), { x: 0, y: 0, z: 0, t0: 0, dur: 0.1 });
+  return px(X.finish(), 1);
+};
+const p20 = project(0.5, 0.5, 1, CAM, W, H), c20a = rgbAt(mk20(false), p20[0], p20[1]), c20b = rgbAt(mk20(true), p20[0], p20[1]);
+check(c20a[0] - c20b[0] > 8, '實心水：開啟後透明方塊後面的雲不會透出來（頂面中心紅色 ' + c20a[0] + ' → ' + c20b[0] + '）');
 
 console.log(bad ? '\n' + bad + ' 項未通過' : '\n全部通過');
 process.exit(bad ? 1 : 0);

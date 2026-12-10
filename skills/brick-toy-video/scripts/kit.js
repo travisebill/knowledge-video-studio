@@ -306,5 +306,7 @@ module.exports = {
   BLOCKS: BLOCKS, model: model, set: set, del: del, box: box, hollow: hollow, merge: merge,
   terrain: terrain, house: house, tree: tree, well: well,
   person: person, sheep: sheep, pig: pig, chicken: chicken, cow: cow,
-  build: build, spawn: spawn, cam: cam
+  build: build, spawn: spawn, cam: cam,
+  // 自訂方塊用：材質函式與畫 16×16 像素的小工具
+  T: T, tex3: tex3, flat: flat, noise: noise, specks: specks, all: all, P: P
 };
